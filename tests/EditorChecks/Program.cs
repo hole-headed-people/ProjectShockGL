@@ -12,8 +12,37 @@ using GameObject = ProjectShockGL.Core.Object;
 using Game = ProjectShockGL.Core.Game;
 using Environment = ProjectShockGL.Environment;
 
+if (args.Contains("--launch-probe") || System.Environment.GetEnvironmentVariable("SHOCK_PLAY_PROBE_OUTPUT") != null)
+{
+    Settings.Initialize();
+    Content.Initialize(null!);
+    var output = System.Environment.GetEnvironmentVariable("SHOCK_PLAY_PROBE_OUTPUT") ?? args[Array.IndexOf(args, "--probe-output") + 1];
+    var level = Settings.GetString("Game", "StartupLevel", "");
+    var loaded = Content.LoadLevel(level) ?? throw new Exception("The launched process could not load its requested level.");
+    File.WriteAllText(output, JsonConvert.SerializeObject(new
+    {
+        Level = level, Content = Content.Path, WorkingDirectory = Directory.GetCurrentDirectory(),
+        loaded.KillY, Count = loaded.Placeables.Length
+    }));
+    var deadline = DateTime.UtcNow.AddSeconds(10);
+    while (!File.Exists(output + ".release") && DateTime.UtcNow < deadline) Thread.Sleep(10);
+    return;
+}
 var testRoot = Path.Combine(AppContext.BaseDirectory, "EditorCheckData", Guid.NewGuid().ToString("N"));
 var saveDirectory = Path.Combine(testRoot, $"SaveCheck-{Guid.NewGuid():N}");
+var buildCheckRoot = Path.Combine(Path.GetTempPath(), "Shock build check " + Guid.NewGuid());
+Directory.CreateDirectory(buildCheckRoot);
+var buildCheckProject = Path.Combine(buildCheckRoot, "Check.csproj");
+File.WriteAllText(buildCheckProject, "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>");
+File.WriteAllText(Path.Combine(buildCheckRoot, "Check.cs"), "public class Check { }");
+var goodBuild = SceneBuildRunner.Build(buildCheckProject, "Debug").GetAwaiter().GetResult();
+if (!goodBuild.Success) throw new Exception(goodBuild.Output);
+File.WriteAllText(Path.Combine(buildCheckRoot, "Check.cs"), "invalid C# source");
+var badBuild = SceneBuildRunner.Build(buildCheckProject, "Debug").GetAwaiter().GetResult();
+if (badBuild.Success || !badBuild.Output.Contains("error")) throw new Exception("Build failure was not captured.");
+var missingBuild = SceneBuildRunner.Build("", "Debug").GetAwaiter().GetResult();
+if (missingBuild.Success) throw new Exception("Missing project accepted.");
+Console.WriteLine("PASS: Background game build captures successful and failed compilation, paths with spaces and missing projects");
 var settingsPath = Path.Combine(AppContext.BaseDirectory, "DefaultSettings.ini");
 var gameSettings = $"[Game]\nName=EditorChecks\nClass=CheckGame, EditorChecks\nSaveDirectory={saveDirectory}\n[Content]\nCustomPath={testRoot}\n[Localization]\nTables=TextChecks\nLanguage=en\n";
 Directory.CreateDirectory(Path.Combine(testRoot, "Entities"));
@@ -42,6 +71,159 @@ Settings.Initialize();
 Content.Initialize(null!); // Fixture assets deliberately contain no GPU resources.
 Game.Initialize();
 ((CheckGame)Game.Instance).LoadForTest();
+
+Run("Shader document preserves source, supports existing Save and Save As, drafts and safe close state", () =>
+{
+    var directory=Path.Combine(testRoot,"ShaderDocuments");
+    var document=new ShaderAssetDocument(directory);
+    Check(!document.IsDirty && document.FilePath==null);
+    document.Text+="\n// User comment: цвет\n";
+    Check(document.IsDirty);
+    var path=Path.Combine(directory,"Original.shader");
+    document.Save(path);
+    Check(!document.IsDirty && File.ReadAllText(path)==document.Text && document.FilePath==path);
+    document.Text+="// retained formatting\n";
+    document.Save(document.FilePath!);
+    Check(File.ReadAllText(path).EndsWith("// retained formatting\n"));
+    var copy=Path.Combine(directory,"Copy.shader");
+    document.Save(copy);
+    Check(document.FilePath==copy && !document.IsDirty);
+    document.Text="Surface = Broken\nOutputs\n Emission = Missing";
+    document.Save(copy); // Saving a draft must not require successful compilation.
+    document.New();Check(document.FilePath==null && !document.IsDirty);
+    document.Open(copy);Check(document.Text.Contains("Broken") && !document.IsDirty);
+    document.Text="edited";document.DiscardChanges();Check(document.Text.Contains("Broken")&&!document.IsDirty);
+    var before=document.Text;
+    Throws(()=>document.Open(Path.Combine(directory,"Missing.shader")));
+    Check(document.Text==before && document.FilePath==copy);
+    Throws(()=>document.Save(Path.Combine(testRoot,"Outside.shader")));
+    Throws(()=>document.Save(Path.Combine(directory,"Wrong.frag")));
+    Throws(()=>document.Text=new string('x',ShaderAssetDocument.MaximumLength+1));
+    Check(document.Text==before && document.FilePath==copy);
+});
+Run("Game launch arguments override startup and Content for one process without rewriting settings", () =>
+{
+    var directory = Path.Combine(testRoot, "Launch Content");
+    Directory.CreateDirectory(directory);
+    var before = File.ReadAllText(settingsPath);
+    var parsed = GameLaunchArguments.Parse(["--smoke-test", "--level", "Levels/Rooms/Комната 1.level", "--content", directory]);
+    Check(parsed.Level == "Rooms/Комната 1" && parsed.ContentDirectory == directory);
+    Throws(() => GameLaunchArguments.Parse(["--level"]));
+    Throws(() => GameLaunchArguments.Parse(["--level", "../Outside"]));
+    Throws(() => GameLaunchArguments.Parse(["--level", "One", "--level", "Two"]));
+    Throws(() => GameLaunchArguments.Parse(["--content", Path.Combine(directory, "Missing")]));
+    try
+    {
+        Settings.Initialize(arguments: ["--level", "Rooms/Комната 1.level", "--content", directory]);
+        Check(Settings.GetString("Game", "StartupLevel", "Original") == "Rooms/Комната 1");
+        Check(Settings.GetPath("Content", "CustomPath", "") == directory);
+        Check(Settings.GetSection("Game")["StartupLevel"] == "Rooms/Комната 1");
+        Settings.Initialize(isEditor: true, arguments: []);
+        var editorLevel = Settings.GetString("Game", "StartupLevel", "Original");
+        Settings.Initialize(isEditor: true, arguments: ["--level", "Ignored"]);
+        Check(Settings.GetString("Game", "StartupLevel", "Original") == editorLevel);
+        Check(File.ReadAllText(settingsPath) == before);
+    }
+    finally { Settings.Initialize(arguments: []); }
+    Check(Settings.GetString("Game", "StartupLevel", "Original") == "Original");
+});
+
+Run("Play launches a built process with the saved level and original Content and blocks duplicate runs", () =>
+{
+    var directory = Path.Combine(testRoot, "Play Content With Spaces");
+    var level = Path.Combine(directory, "Levels", "Rooms", "Комната 1.level");
+    Directory.CreateDirectory(Path.GetDirectoryName(level)!);
+    File.WriteAllText(level, JsonConvert.SerializeObject(new Level { KillY = -123 }, JsonHelper.GetSettings()));
+    var originalExe = Path.Combine(AppContext.BaseDirectory, "EditorChecks.exe");
+    var executable = Path.Combine(AppContext.BaseDirectory, "PlayProbe-" + Guid.NewGuid().ToString("N") + ".exe");
+    var output = Path.Combine(directory, "Result.json");
+    File.Copy(originalExe, executable);
+    try
+    {
+        var start = ScenePlayLauncher.BuildStartInfo(executable, level, directory);
+        Check(start.FileName == executable && start.WorkingDirectory == AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar));
+        Check(start.ArgumentList.SequenceEqual(new[] { "--level", "Rooms/Комната 1", "--content", directory }));
+        Check(!start.UseShellExecute && start.CreateNoWindow);
+        Throws(() => ScenePlayLauncher.BuildStartInfo(executable, Path.Combine(testRoot, "Outside.level"), directory));
+        Throws(() => ScenePlayLauncher.CheckExecutable(""));
+        Throws(() => ScenePlayLauncher.CheckExecutable(Path.Combine(directory, "Missing.exe")));
+        start.ArgumentList.Add("--launch-probe");
+        start.ArgumentList.Add("--probe-output");
+        start.ArgumentList.Add(output);
+        ScenePlayLauncher.Start(start);
+        Check(ScenePlayLauncher.IsRunning);
+        Throws(() => ScenePlayLauncher.Start(start));
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!File.Exists(output) && ScenePlayLauncher.IsRunning && DateTime.UtcNow < deadline) Thread.Sleep(10);
+        Check(File.Exists(output));
+        var result = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(output));
+        Check(result.Value<string>("Level") == "Rooms/Комната 1" && result.Value<string>("Content") == directory);
+        Check(result.Value<string>("WorkingDirectory") == Path.GetDirectoryName(executable));
+        Check(result.Value<float>("KillY") == -123);
+        File.WriteAllText(output + ".release", "");
+        while (ScenePlayLauncher.IsRunning && DateTime.UtcNow < deadline) Thread.Sleep(10);
+        Check(!ScenePlayLauncher.IsRunning);
+    }
+    finally
+    {
+        File.WriteAllText(output + ".release", "");
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (ScenePlayLauncher.IsRunning && DateTime.UtcNow < deadline) Thread.Sleep(10);
+        ScenePlayLauncher.Dispose();
+        if (File.Exists(executable)) File.Delete(executable);
+    }
+});
+
+Run("Post processing documents save copies, reload cached profiles, retain legacy data and reject failed writes", () =>
+{
+    var folder = Path.Combine(testRoot, "PostProcessProfiles");
+    var document = new PostProcessDocument(folder);
+    Check(document.Profile.Mode == PostProcessMode.Effects && !document.IsDirty && document.FilePath == null);
+    document.Profile.Effects.Bloom.Enabled = true;
+    document.Profile.Effects.Bloom.Intensity = .8f;
+    Check(document.IsDirty);
+    var first = Path.Combine(folder, "First.json");
+    var copy = Path.Combine(folder, "Copy.json");
+    document.Save(first);
+    Check(!document.IsDirty && document.FilePath == first);
+    var cached = Content.LoadPostProcessProfile("First")!;
+    document.Profile.Effects.Bloom.Intensity = .3f;
+    document.Save(document.FilePath!);
+    Check(!ReferenceEquals(cached, Content.LoadPostProcessProfile("First")));
+    Check(Content.LoadPostProcessProfile("First")!.Effects.Bloom.Intensity == .3f);
+    document.Save(copy);
+    document.Profile.Effects.Bloom.Intensity = .7f;
+    document.Save(document.FilePath!);
+    Check(document.FilePath == copy && PostProcessProfile.Read(copy).Effects.Bloom.Intensity == .7f);
+    Check(PostProcessProfile.Read(first).Effects.Bloom.Intensity == .3f);
+    document.Profile.Effects.Bloom.Intensity = .9f;
+    document.Discard();
+    Check(!document.IsDirty && document.Profile.Effects.Bloom.Intensity == .7f && document.FilePath == copy);
+    var oldText = File.ReadAllText(copy);
+    document.Profile.Mode = (PostProcessMode)99;
+    try { document.Save(copy); Check(false); } catch (InvalidDataException) { }
+    Check(File.ReadAllText(copy) == oldText && document.IsDirty);
+    document.Discard();
+    try { document.Save(Path.Combine(testRoot, "Outside.json")); Check(false); } catch (InvalidDataException) { }
+    var legacy = Path.Combine(folder, "Legacy.json");
+    File.WriteAllText(legacy, """
+        {"Enabled":false,"VertexShader":"CustomVertex","FragmentShader":"CustomFragment",
+         "Parameters":{"uStrength":0.75,"uTint":[0.1,0.2,0.3,1]}}
+        """);
+    document.Open(legacy);
+    Check(document.Profile.Mode == PostProcessMode.Shader && !document.Profile.Enabled && !document.IsDirty);
+    document.Save(copy);
+    var restored = PostProcessProfile.Read(copy);
+    Check(restored.Mode == PostProcessMode.Shader && restored.VertexShader == "CustomVertex" && restored.FragmentShader == "CustomFragment");
+    Check(Newtonsoft.Json.Linq.JToken.DeepEquals(Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(legacy))["Parameters"],
+        Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(copy))["Parameters"]));
+    File.WriteAllText(Path.Combine(folder, "Broken.json"), "{\"Effects\":null}");
+    var before = document.Profile;
+    try { document.Open(Path.Combine(folder, "Broken.json")); Check(false); } catch (InvalidDataException) { }
+    Check(ReferenceEquals(before, document.Profile) && document.FilePath == copy);
+    document.New();
+    Check(document.FilePath == null && !document.IsDirty && document.Profile.Mode == PostProcessMode.Effects);
+});
 
 Run("Particle velocity lifetime is additive, follows birth rotation and does not accumulate into base velocity",()=>
 {
@@ -109,6 +291,130 @@ Run("Particle noise is smooth and bounded, stable across frame rates, and motion
     var doc=new ParticleAssetDocument();doc.Set("Noise",true);doc.Set("VelocityOverLifetime",true);doc.Set("VelocityCurve",captured.VelocityCurve);
     Check(doc.Asset.Noise && doc.Asset.VelocityOverLifetime);
 });
+Run("Particle StopAction waits for the last particle and affects its owner once per playback", () =>
+{
+    var editor = typeof(Application).GetProperty(nameof(Application.IsEditor))!;
+    var previous = Application.IsEditor;
+    editor.SetValue(null, false);
+    try
+    {
+        foreach (var action in Enum.GetValues<ParticleStopAction>())
+        {
+            var world = new World();
+            var owner = world.Spawn<GameObject>();
+            var particles = owner.AddComponent<ParticleSystemComponent>();
+            particles.PlayOnStart = false;
+            particles.EmissionMode = ParticleEmissionMode.Burst;
+            particles.BurstCount = 2;
+            particles.Lifetime = .2f;
+            particles.StopAction = action;
+            world.Update(.05f);
+            particles.Stop(); world.Update(.05f);
+            Check(owner.IsActive && !owner.IsDestroyed); // No completed playback yet.
+            particles.Play();
+            world.Update(.1f);
+            particles.Play();
+            world.Update(.11f);
+            Check(owner.IsActive && !owner.IsDestroyed && particles.ParticleCount == 2);
+            world.Update(.1f);
+            Check(action == ParticleStopAction.Destroy ? owner.IsDestroyed : !owner.IsDestroyed);
+            Check(action != ParticleStopAction.Disable || !owner.IsActive);
+            if (action == ParticleStopAction.None) Check(owner.IsActive && !particles.IsPlaying);
+            if (action == ParticleStopAction.Disable)
+            {
+                owner.SetActive(true);
+                world.Update(.1f);
+                Check(owner.IsActive); // Completion is not repeated when the owner is reactivated.
+                particles.Play(); world.Update(.3f);
+                Check(!owner.IsActive);
+            }
+            world.Clear();
+        }
+        foreach (var action in new[] { ParticleStopAction.Disable, ParticleStopAction.Destroy })
+        {
+            var world = new World();
+            var owner = world.Spawn<GameObject>();
+            var particles = owner.AddComponent<ParticleSystemComponent>();
+            particles.Lifetime = .2f;
+            particles.Rate = 20;
+            particles.StopAction = action;
+            world.Update(.05f);
+            Check(particles.ParticleCount > 0);
+            particles.Stop();
+            world.Update(.1f);
+            Check(owner.IsActive && !owner.IsDestroyed);
+            world.Update(.15f);
+            Check(action == ParticleStopAction.Destroy ? owner.IsDestroyed : !owner.IsActive);
+            world.Clear();
+        }
+        {
+            var world = new World();
+            var owner = world.Spawn<GameObject>();
+            var particles = owner.AddComponent<ParticleSystemComponent>();
+            particles.StopAction = ParticleStopAction.Destroy;
+            particles.Rate = 0;
+            world.Update(.1f);
+            Check(owner.IsActive && !owner.IsDestroyed); // An empty but playing continuous system is not complete.
+            particles.Stop();
+            world.Update(0);
+            Check(!owner.IsDestroyed);
+            world.Update(.1f);
+            Check(owner.IsDestroyed);
+            world.Clear();
+        }
+        {
+            var world = new World();
+            var owner = world.Spawn<GameObject>();
+            var particles = owner.AddComponent<ParticleSystemComponent>();
+            particles.EmissionMode = ParticleEmissionMode.Burst;
+            particles.StopAction = ParticleStopAction.Destroy;
+            particles.Play(); particles.Stop(); particles.Clear();
+            world.Update(.5f);
+            Check(!owner.IsDestroyed);
+            particles.BurstCount = 0;
+            particles.Play(); world.Update(.1f);
+            Check(owner.IsDestroyed);
+            world.Clear();
+        }
+    }
+    finally { editor.SetValue(null, previous); }
+});
+
+Run("Particle StopAction persists through assets and is suppressed in editor simulation", () =>
+{
+    var asset = new ParticleAsset { Texture = null, StopAction = ParticleStopAction.Destroy };
+    var component = new ParticleSystemComponent();
+    component.Apply(asset);
+    Check(component.StopAction == ParticleStopAction.Destroy && ParticleAsset.Capture(component).StopAction == ParticleStopAction.Destroy);
+    Check(JsonConvert.DeserializeObject<ParticleAsset>("{}", JsonHelper.GetSettings())!.StopAction == ParticleStopAction.None);
+    var document = new ParticleAssetDocument();
+    document.Set(nameof(ParticleAsset.StopAction), ParticleStopAction.Disable);
+    var path = Path.Combine(document.DirectoryPath, "__StopActionCheck.json");
+    document.Save(path);
+    document.New(); document.Open(path);
+    Check(document.Asset.StopAction == ParticleStopAction.Disable);
+    Check(File.ReadAllText(path).Contains("Disable"));
+    File.Delete(path);
+    Throws(() => component.StopAction = (ParticleStopAction)99);
+    Throws(() => new ParticleAsset { StopAction = (ParticleStopAction)99 }.Validate());
+    var editor = typeof(Application).GetProperty(nameof(Application.IsEditor))!;
+    var previous = Application.IsEditor;
+    editor.SetValue(null, true);
+    try
+    {
+        var world = new World();
+        var owner = world.Spawn<GameObject>();
+        var particles = owner.AddComponent<ParticleSystemComponent>();
+        particles.StopAction = ParticleStopAction.Destroy;
+        particles.EmissionMode = ParticleEmissionMode.Burst;
+        particles.Lifetime = .1f;
+        particles.Play(); particles.Update(.2f);
+        Check(!owner.IsDestroyed && owner.IsActive && particles.ParticleCount == 0);
+        world.Clear();
+    }
+    finally { editor.SetValue(null, previous); }
+});
+
 Run("Particle Burst emits once on Play, honors capacity, expires without repeating and preserves Continuous defaults",()=>
 {
     var world=new World();
@@ -270,6 +576,48 @@ Run("Particles sample lifetime size and rotation once per birth and preserve ind
     Check(particles.ParticleCount==0);
     world.Clear();
 });
+RunScene("Editor Play saves current level changes before launching the game process", () =>
+{
+    var editorSettings = Path.Combine(AppContext.BaseDirectory, "EditorSettings.ini");
+    var oldSettings = File.Exists(editorSettings) ? File.ReadAllText(editorSettings) : null;
+    var executable = Path.Combine(AppContext.BaseDirectory, "PlayProbe-" + Guid.NewGuid().ToString("N") + ".exe");
+    var output = Path.Combine(testRoot, "PlaySavedResult.json");
+    var variable = System.Environment.GetEnvironmentVariable("SHOCK_PLAY_PROBE_OUTPUT");
+    File.Copy(Path.Combine(AppContext.BaseDirectory, "EditorChecks.exe"), executable);
+    try
+    {
+        File.WriteAllText(editorSettings, "[Settings]\nDefaultPath=DefaultSettings.ini\n[Play]\nExecutable=" + executable + "\n");
+        Settings.Initialize(isEditor: true, arguments: []);
+        var level = Path.Combine(testRoot, "Levels", "PlaySaved.level");
+        Directory.CreateDirectory(Path.GetDirectoryName(level)!);
+        Game.Instance.World.KillY = -10;
+        EditorLevelManager.SaveCurrentLevel(level);
+        Game.Instance.World.KillY = -456;
+        EditorLevelManager.RefreshDirty();
+        Check(EditorLevelManager.IsDirty);
+        System.Environment.SetEnvironmentVariable("SHOCK_PLAY_PROBE_OUTPUT", output);
+        typeof(Editor).GetMethod("PlayCurrentLevel", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.Invoke(null, null);
+        Check(!EditorLevelManager.IsDirty && ScenePlayLauncher.IsRunning);
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!File.Exists(output) && ScenePlayLauncher.IsRunning && DateTime.UtcNow < deadline) Thread.Sleep(10);
+        Check(File.Exists(output));
+        var result = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(output));
+        Check(result.Value<string>("Level") == "PlaySaved" && result.Value<float>("KillY") == -456);
+        Check(result.Value<string>("Content") == Content.Path);
+    }
+    finally
+    {
+        System.Environment.SetEnvironmentVariable("SHOCK_PLAY_PROBE_OUTPUT", variable);
+        File.WriteAllText(output + ".release", "");
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (ScenePlayLauncher.IsRunning && DateTime.UtcNow < deadline) Thread.Sleep(10);
+        ScenePlayLauncher.Dispose();
+        if (File.Exists(executable)) File.Delete(executable);
+        if (oldSettings == null) File.Delete(editorSettings); else File.WriteAllText(editorSettings, oldSettings);
+        Settings.Initialize(arguments: []);
+    }
+});
+
 RunScene("ParticleEmitter persists its asset through Inspector Undo, maps and prefabs and exposes Play Stop Clear Inputs", () =>
 {
     var particleName="Checks/Emitter-"+Guid.NewGuid().ToString("N");
@@ -375,6 +723,117 @@ Run("Particle editor documents preserve drafts, save copies, reload files and re
     document.New();
     Check(!document.IsDirty && document.Asset.Shape==ParticleShape.Point && document.FilePath==null);
 });
+Run("Particle initial velocity ranges preserve legacy settings and outward samples follow the shape centre", () =>
+{
+    var legacy = JsonConvert.DeserializeObject<ParticleAsset>("""
+        {"Texture":null,"Shape":"Cone","Velocity":[0,0,3],"Radius":0,"ConeAngle":0}
+        """, JsonHelper.GetSettings())!;
+    var component = new ParticleSystemComponent();
+    component.Apply(legacy);
+    Check(component.InitialDirection == ParticleInitialDirection.Direction && component.StartSpeed == null);
+    Check(component.SampleEmission() == (Vector3.Zero, new Vector3(0, 0, -3)));
+    component.Shape = ParticleShape.Point;
+    component.Velocity = new Vector3(2, 3, 4);
+    Check(component.SampleEmission().Velocity == component.Velocity);
+    component.StartSpeed = new ParticleRange(2, 5);
+    for (var i = 0; i < 200; i++)
+    {
+        var velocity = component.SampleEmission().Velocity;
+        Check(velocity.Length() >= 1.9999f && velocity.Length() <= 5.0001f);
+        Check(Vector3.Dot(Vector3.Normalize(velocity), Vector3.Normalize(component.Velocity)) > .99999f);
+    }
+    component.Velocity = Vector3.Zero;
+    component.StartSpeed = new ParticleRange(3, 3);
+    Check(component.SampleEmission().Velocity == new Vector3(0, 0, -3));
+    component.Shape = ParticleShape.Cone;
+    component.ConeAngle = 30;
+    for (var i = 0; i < 200; i++)
+    {
+        var velocity = component.SampleEmission().Velocity;
+        Check(Math.Abs(velocity.Length() - 3) < .0001f && -velocity.Z / 3 >= MathF.Cos(MathF.PI / 6) - .0001f);
+    }
+    component.InitialDirection = ParticleInitialDirection.Outward;
+    component.Radius = 2;
+    foreach (var shape in new[] { ParticleShape.Box, ParticleShape.Sphere, ParticleShape.Cone })
+    {
+        component.Shape = shape;
+        component.BoxSize = new Vector3(2, 4, 6);
+        component.StartSpeed = new ParticleRange(2, 5);
+        var meanSpeed = 0f;
+        for (var i = 0; i < 1000; i++)
+        {
+            var sample = component.SampleEmission();
+            var speed = sample.Velocity.Length();
+            meanSpeed += speed / 1000;
+            Check(speed >= 1.9999f && speed <= 5.0001f);
+            Check(Vector3.Dot(Vector3.Normalize(sample.Position), sample.Velocity / speed) > .99999f);
+        }
+        Check(Math.Abs(meanSpeed - 3.5f) < .15f);
+    }
+    component.Shape = ParticleShape.Point;
+    component.StartSpeed = new ParticleRange(3, 3);
+    var mean = Vector3.Zero;
+    for (var i = 0; i < 3000; i++)
+    {
+        var velocity = component.SampleEmission().Velocity;
+        Check(Math.Abs(velocity.Length() - 3) < .0001f);
+        mean += velocity / 9000;
+    }
+    Check(mean.Length() < .08f);
+    component.Shape = ParticleShape.Sphere;
+    component.Radius = 0;
+    Check(Math.Abs(component.SampleEmission().Velocity.Length() - 3) < .0001f);
+    component.StartSpeed = new ParticleRange(0, 0);
+    Check(component.SampleEmission().Velocity == Vector3.Zero);
+    Throws(() => component.StartSpeed = new ParticleRange(-1, 2));
+    Throws(() => component.StartSpeed = new ParticleRange(4, 2));
+    Throws(() => component.StartSpeed = new ParticleRange(float.NaN, 2));
+    Throws(() => component.InitialDirection = (ParticleInitialDirection)99);
+    Throws(() => new ParticleAsset { InitialDirection = (ParticleInitialDirection)99 }.Validate());
+});
+
+Run("Outward particles use the offset centre and owner rotation without inheriting scale and roundtrip through assets", () =>
+{
+    var world = new World();
+    var owner = world.Spawn<GameObject>();
+    owner.Transform.Position = new Vector3(10, 20, 30);
+    owner.Transform.Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, .7f);
+    owner.Transform.Scale = new Vector3(100);
+    var component = owner.AddComponent<ParticleSystemComponent>();
+    var asset = new ParticleAsset
+    {
+        Texture = null, InitialDirection = ParticleInitialDirection.Outward, StartSpeed = new ParticleRange(3, 3),
+        Shape = ParticleShape.Sphere, Radius = 2, Offset = new Vector3(4, 5, 6),
+        EmissionMode = ParticleEmissionMode.Burst, BurstCount = 100
+    };
+    component.Apply(asset);
+    component.Play();
+    var centre = owner.Transform.Position + Vector3.Transform(asset.Offset, owner.Transform.Rotation);
+    var particles = (System.Collections.IList)typeof(ParticleSystemComponent).GetField("_particles", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(component)!;
+    foreach (var particle in particles)
+    {
+        var position = (Vector3)particle!.GetType().GetField("Position")!.GetValue(particle)!;
+        var velocity = (Vector3)particle.GetType().GetField("Velocity")!.GetValue(particle)!;
+        var delta = position - centre;
+        Check(delta.Length() <= 2.0001f && Math.Abs(velocity.Length() - 3) < .0001f);
+        Check(Vector3.Dot(Vector3.Normalize(delta), Vector3.Normalize(velocity)) > .99999f);
+    }
+    var captured = ParticleAsset.Capture(component);
+    Check(captured.InitialDirection == ParticleInitialDirection.Outward && captured.StartSpeed == new ParticleRange(3, 3));
+    const string name = "__OutwardParticleCheck";
+    Content.SaveParticle(name, captured);
+    var loaded = Content.LoadParticle(name)!;
+    Check(loaded.InitialDirection == ParticleInitialDirection.Outward && loaded.StartSpeed == new ParticleRange(3, 3));
+    var document = new ParticleAssetDocument();
+    document.Open(Path.Combine(document.DirectoryPath, name + ".json"));
+    document.Set(nameof(ParticleAsset.StartSpeed), new ParticleRange(2, 6));
+    document.Save();
+    var json = File.ReadAllText(document.FilePath!);
+    Check(json.Contains("Outward") && JsonConvert.DeserializeObject<ParticleAsset>(json, JsonHelper.GetSettings())!.StartSpeed == new ParticleRange(2, 6));
+    File.Delete(document.FilePath!);
+    world.Clear();
+});
+
 Run("Particle shapes sample centered boxes, uniform sphere volumes/surfaces and cone disks/directions", () =>
 {
     var component = new ParticleSystemComponent { Velocity = new Vector3(0, 0, 2) };
@@ -1507,6 +1966,75 @@ Run("Detail collection copies groups, tracks edits, validates identity and freez
     Check(world.Details.Count == 0);
     world.Details.Add(placement);
     world.Clear();
+});
+
+RunScene("Transform reset commands affect mixed selections atomically and keep untouched axes and brush size", () =>
+{
+    var brush = (BrushBox)SceneObjects.Create(PlaceableType.BrushBox);
+    brush.Size = new Vector3(3, 4, 5);
+    var entity = SceneObjects.Create(PlaceableType.Entity, "Check");
+    var world = Game.Instance.World;
+    var id = world.Details.Add(new DetailPlacement { AssetPath = "Tests/Grass", Position = new Vector3(6, 7, 8),
+        Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, .7f), Scale = new Vector3(2, 3, 4) }).Id;
+    brush.Transform.Position = entity.Transform.Position = new Vector3(1, 2, 3);
+    brush.Transform.Rotation = entity.Transform.Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitX, .5f);
+    brush.Transform.Scale = entity.Transform.Scale = new Vector3(2, 3, 4);
+    Selection.SetTargets([EditorSelectionTarget.ForObject(brush), EditorSelectionTarget.ForObject(entity), EditorSelectionTarget.ForDetail(world, id)]);
+    foreach (var mode in new[] { ManipulationMode.Move, ManipulationMode.Rotate, ManipulationMode.Scale })
+    {
+        UndoRedo.Clear();
+        var before = Selection.Targets.Select(target => TransformState.Capture(target.Transform)).ToArray();
+        Editor.ResetSelectedTransform(mode);
+        var after = Selection.Targets.Select(target => TransformState.Capture(target.Transform)).ToArray();
+        for (var i = 0; i < after.Length; i++)
+        {
+            Check(mode == ManipulationMode.Move ? after[i].Position == Vector3.Zero : after[i].Position == before[i].Position);
+            Check(mode == ManipulationMode.Rotate ? after[i].Rotation == Quaternion.Identity : after[i].Rotation == before[i].Rotation);
+            Check(mode == ManipulationMode.Scale ? after[i].Scale == Vector3.One : after[i].Scale == before[i].Scale);
+        }
+        Check(brush.Size == new Vector3(3, 4, 5));
+        Editor.ResetSelectedTransform(mode); // Repeating an already applied reset adds no history.
+        UndoRedo.Undo();
+        Check(Selection.Targets.Select(target => TransformState.Capture(target.Transform)).SequenceEqual(before) && !UndoRedo.CanUndo);
+        UndoRedo.Redo();
+        Check(Selection.Targets.Select(target => TransformState.Capture(target.Transform)).SequenceEqual(after));
+        UndoRedo.Undo();
+    }
+});
+
+RunScene("Brush size reset ignores other objects and keeps transforms with atomic history across deletion", () =>
+{
+    var first = (BrushBox)SceneObjects.Create(PlaceableType.BrushBox);
+    var second = (BrushBox)SceneObjects.Create(PlaceableType.BrushBox);
+    var entity = SceneObjects.Create(PlaceableType.Entity, "Check");
+    first.Size = new Vector3(3, 4, 5);
+    second.Size = new Vector3(6, 7, 8);
+    first.Transform.Position = new Vector3(4, 5, 6);
+    first.Transform.Scale = new Vector3(2, 3, 4);
+    first.Transform.Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, .6f);
+    Selection.Set([first, entity, second]);
+    UndoRedo.Clear();
+    var transforms = Selection.Objects.Select(obj => TransformState.Capture(obj.Transform)).ToArray();
+    Editor.ResetSelectedBrushSize();
+    Check(first.Size == Vector3.One && second.Size == Vector3.One);
+    Check(Selection.Objects.Select(obj => TransformState.Capture(obj.Transform)).SequenceEqual(transforms));
+    Editor.ResetSelectedBrushSize();
+    UndoRedo.Undo();
+    Check(first.Size == new Vector3(3, 4, 5) && second.Size == new Vector3(6, 7, 8) && !UndoRedo.CanUndo);
+    UndoRedo.Redo();
+    Check(first.Size == Vector3.One && second.Size == Vector3.One);
+    var guid = first.Guid;
+    SceneObjects.Delete(first);
+    UndoRedo.Undo();
+    var restored = (BrushBox)Game.Instance.World.GetAllObjects(true).Single(obj => obj.Guid == guid);
+    UndoRedo.Undo();
+    Check(restored.Size == new Vector3(3, 4, 5) && second.Size == new Vector3(6, 7, 8));
+    UndoRedo.Redo();
+    Check(restored.Size == Vector3.One && second.Size == Vector3.One);
+    Selection.Object = entity;
+    UndoRedo.Clear();
+    Editor.ResetSelectedBrushSize();
+    Check(!UndoRedo.CanUndo);
 });
 
 RunScene("Details survive editor map capture, JSON roundtrip and dirty tracking without entering prefab captures", () =>
@@ -3070,6 +3598,86 @@ RunScene("Scene orthographic modes support focus, pan, zoom, picking, Move, Resi
     }
 });
 
+Run("Lever attaches an offset handle, animates locally and preserves Unity event timing and OnlyOnce", () =>
+{
+    var editor = typeof(Application).GetProperty(nameof(Application.IsEditor))!;
+    var previous = Application.IsEditor;
+    editor.SetValue(null, false);
+    var world = Game.Instance.World;
+    world.Clear();
+    try
+    {
+        var handle = world.Spawn<GameObject>();
+        handle.Name = "lever-handle";
+        handle.Transform.Scale = new Vector3(2, 3, 4);
+        var receiver = world.Spawn<LeverEventReceiver>();
+        receiver.Name = "lever-events";
+        var lever = world.Spawn<ProjectOxygenGL.Placeables.Lever>();
+        lever.Handle = handle.Name;
+        lever.IsInteractable = true;
+        lever.Offset = new Vector3(1, 2, 3);
+        lever.Axis = new Vector3(2, 0, 0);
+        lever.ActivatedAngle = 80;
+        lever.DeactivatedAngle = -20;
+        lever.Speed = 5;
+        lever.AngleTolerance = .1f;
+        lever.Transform.Position = new Vector3(4, 5, 6);
+        lever.Transform.Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, .8f);
+        lever.Transform.Scale = new Vector3(5);
+        foreach (var name in new[] { "OnClick", "OnPreActivated", "OnActivated", "OnDeactivated" })
+            lever.Outputs.Add(new OutputData { Event = name, TargetName = receiver.Name, Input = "Record", Parameter = name });
+        bool RotationIs(float angle) => MathF.Abs(Quaternion.Dot(handle.Transform.Rotation,
+            Quaternion.Normalize(lever.Transform.Rotation * Quaternion.CreateFromAxisAngle(Vector3.UnitX, angle * MathF.PI / 180)))) > .99999f;
+        world.Update(0);
+        Check(handle.AttachmentTarget == lever && RotationIs(-20) && receiver.Events.Count == 0);
+        Check(Vector3.Distance(handle.Transform.Position, lever.Transform.Position + Vector3.Transform(lever.Offset, lever.Transform.Rotation)) < .0001f);
+        Check(handle.Transform.Scale == new Vector3(2, 3, 4));
+        lever.Interact(null!);
+        Check(lever.IsActivated && lever.IsRotating && receiver.Events.SequenceEqual(new[] { "OnClick", "OnPreActivated" }));
+        world.Update(0);
+        Check(RotationIs(-20) && lever.IsRotating);
+        world.Update(.05f);
+        Check(!RotationIs(-20) && !RotationIs(80) && receiver.Events.Count == 2);
+        for (var i = 0; i < 300 && lever.IsRotating; i++) world.Update(.02f);
+        Check(!lever.IsRotating && RotationIs(80) && receiver.Events.Last() == "OnActivated");
+        var count = receiver.Events.Count;
+        lever.SetActivated(true);
+        world.Update(.1f);
+        Check(receiver.Events.Count == count);
+        lever.Interact(null!);
+        Check(!lever.IsActivated && lever.IsRotating && receiver.Events.Last() == "OnDeactivated");
+        for (var i = 0; i < 300 && lever.IsRotating; i++) world.Update(.02f);
+        Check(RotationIs(-20) && receiver.Events.Last() == "OnDeactivated");
+        lever.Transform.Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, -1);
+        Check(RotationIs(-20));
+        lever.OnlyOnce = true;
+        lever.Interact(null!);
+        Check(!lever.IsInteractable && lever.IsActivated);
+        count = receiver.Events.Count;
+        lever.Interact(null!);
+        Check(receiver.Events.Count == count);
+        world.Destroy(handle);
+        world.Update(1); // A removed visual handle must not break the lever update.
+        var initialHandle = world.Spawn<GameObject>();
+        initialHandle.Name = "initial-handle";
+        var initial = world.Spawn<ProjectOxygenGL.Placeables.Lever>();
+        initial.Handle = initialHandle.Name;
+        initial.ActivatedOnStart = true;
+        initial.OnlyOnce = true;
+        initial.IsInteractable = true;
+        world.Update(0);
+        initial.Interact(null!);
+        Check(!initial.IsActivated && initial.IsInteractable);
+        initial.Interact(null!);
+        Check(initial.IsActivated && !initial.IsInteractable);
+        var missing = world.Spawn<ProjectOxygenGL.Placeables.Lever>();
+        missing.Handle = "missing";
+        world.Update(0);
+        missing.SetActivated(true);
+        world.Update(1);
+    }
+    finally { world.Clear(); editor.SetValue(null, previous); }
+});
 Run("LogicToggle applies configured state in Start and emits bool/change events only on transitions", () =>
 {
     var world = Game.Instance.World;
@@ -3104,6 +3712,19 @@ Run("LogicToggle applies configured state in Start and emits bool/change events 
     finally { LevelManager.Unload(); editor.SetValue(null, previous); }
 });
 
+Run("Entity class chooser discovers loaded assemblies without constructing classes and filters invalid types", () =>
+{
+    var types = EntityClassCatalog.GetClasses();
+    Check(types.Contains(typeof(ProjectShockGL.Placeables.Prop)) && types.Contains(typeof(ProjectOxygenGL.Placeables.Lever)) && types.Contains(typeof(CheckEntity)));
+    Check(!types.Contains(typeof(Geometry)) && !types.Contains(typeof(EntityPickerAbstractCheck)) &&
+        !types.Contains(typeof(EntityPickerGenericCheck<>)) && !types.Contains(typeof(EntityPickerConstructorCheck)) &&
+        !types.Contains(typeof(EntityPickerHiddenCheck)));
+    Check(EntityPickerInstanceCheck.Constructions == 0 && types.Contains(typeof(EntityPickerInstanceCheck)));
+    Check(EntityClassCatalog.Matches(typeof(CheckEntity), "checkentity") &&
+        EntityClassCatalog.Matches(typeof(CheckEntity), "editorchecks") &&
+        EntityClassCatalog.Matches(typeof(ProjectOxygenGL.Placeables.Lever), "ProjectOxygenGL.Placeables"));
+    foreach (var type in types) Check(Type.GetType(EntityClassCatalog.GetClassName(type)) == type);
+});
 Run("Entity asset documents assign a GUID once, preserve typed parameters and refresh Content without changing map paths", () =>
 {
     var directory = Path.Combine(testRoot, "Entities");
@@ -3734,6 +4355,30 @@ Run("One-bounce GI transfers surface tint into a directly unlit ceiling, stops a
         Check(ProjectShockGL.Rendering.DirectLightBaker.Sample(input,p,-Vector3.UnitY).Length()<.0001f);
         var red = ProjectShockGL.Rendering.DirectLightBaker.SampleWithIndirect(input,p,-Vector3.UnitY,options);
         Check(red.X>.1f && red.Y<.0001f && red.Z<.0001f);
+        Check(new ProjectShockGL.Rendering.LightmapBakeSettings().BounceCount == 1);
+        Check(JsonConvert.DeserializeObject<ProjectShockGL.Rendering.LightmapBakeSettings>("{}")!.BounceCount == 1);
+        Check(new ProjectShockGL.Rendering.LightmapBakeSettings { BounceCount = 0 }.CreateBakeOptions().IndirectSamples == 0);
+        var zero = ProjectShockGL.Rendering.DirectLightBaker.SampleWithIndirect(input,p,-Vector3.UnitY,
+            new ProjectShockGL.Rendering.DirectLightBakeOptions { IndirectSamples=128, BounceCount=0 });
+        Check(zero == ProjectShockGL.Rendering.DirectLightBaker.Sample(input,p,-Vector3.UnitY));
+        var explicitOne = ProjectShockGL.Rendering.DirectLightBaker.SampleWithIndirect(input,p,-Vector3.UnitY,
+            new ProjectShockGL.Rendering.DirectLightBakeOptions { IndirectSamples=128, BounceCount=1 });
+        Check(explicitOne == red);
+        var floorPoint = new Vector3(0,0,0);
+        var one = ProjectShockGL.Rendering.DirectLightBaker.SampleWithIndirect(input,floorPoint,Vector3.UnitY,
+            new ProjectShockGL.Rendering.DirectLightBakeOptions { IndirectSamples=128, BounceCount=1 });
+        var two = ProjectShockGL.Rendering.DirectLightBaker.SampleWithIndirect(input,floorPoint,Vector3.UnitY,
+            new ProjectShockGL.Rendering.DirectLightBakeOptions { IndirectSamples=128, BounceCount=2 });
+        var three = ProjectShockGL.Rendering.DirectLightBaker.SampleWithIndirect(input,floorPoint,Vector3.UnitY,
+            new ProjectShockGL.Rendering.DirectLightBakeOptions { IndirectSamples=128, BounceCount=3 });
+        Check(two.X > one.X + .01f && three.X >= two.X);
+        Check(ProjectShockGL.Rendering.DirectLightBaker.SampleWithIndirect(input,floorPoint,Vector3.UnitY,
+            new ProjectShockGL.Rendering.DirectLightBakeOptions { IndirectSamples=128, BounceCount=2 }) == two);
+        Throws(() => new ProjectShockGL.Rendering.LightmapBakeSettings { BounceCount=-1 }.Validate());
+        Throws(() => new ProjectShockGL.Rendering.LightmapBakeSettings { BounceCount=33 }.Validate());
+        var bounceSettings = JsonConvert.DeserializeObject<ProjectShockGL.Rendering.LightmapBakeSettings>(
+            JsonConvert.SerializeObject(new ProjectShockGL.Rendering.LightmapBakeSettings { BounceCount=2 }))!;
+        Check(bounceSettings.CreateBakeOptions().BounceCount==2);
         floor.Color = Color.Blue;
         var blue = ProjectShockGL.Rendering.DirectLightBaker.SampleWithIndirect(Capture(),p,-Vector3.UnitY,options);
         Check(blue.Z>.1f && blue.X<.0001f && blue.Y<.0001f);
@@ -4625,7 +5270,7 @@ Run("Spotlight undo restores linked inner and outer angles and light registratio
 
 Run("Inspector discovers inherited OutputEvent names without duplicates", () =>
 {
-    var getNames = typeof(Inspector).GetMethod("GetOutputEventNames",
+    var getNames = typeof(OutputsWindow).GetMethod("GetOutputEventNames",
         System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
     var timerNames = (string[])getNames.Invoke(null, [typeof(OutputCheckTimer)])!;
     Check(timerNames.SequenceEqual(new[] { "OnFinished", "OnReset", "OnValueChanged" }));
@@ -4647,7 +5292,7 @@ Run("Inspector lists named output targets, including pending objects, without du
         removed.Name = "removed";
         removed.Destroy();
 
-        var getNames = typeof(Inspector).GetMethod("GetOutputTargetNames",
+        var getNames = typeof(EditorChoices).GetMethod("GetObjectNames",
             System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
         var names = (string[])getNames.Invoke(null, [world])!;
         Check(names.SequenceEqual(new[] { "door", "panel" }));
@@ -5278,6 +5923,52 @@ Run("Dynamic prefab sets retain remapped names and links after save capture and 
     finally { SaveManager.GetData().Levels.Remove(name); LevelManager.Unload(); }
 });
 
+RunScene("Scene folder visibility hides mixed members only in editor and survives moves, copies, history and levels", () =>
+{
+    var world = Game.Instance.World;
+    var entity = SceneObjects.Create(PlaceableType.Entity, "Check");
+    var geometry = SceneObjects.Create(PlaceableType.Geometry, "Box");
+    var brush = SceneObjects.Create(PlaceableType.BrushBox);
+    var detail = world.Details.Add(new DetailPlacement { AssetPath = "Tests/Grass" });
+    var detailTarget = EditorSelectionTarget.ForDetail(world, detail.Id);
+    var folder = SceneFolders.Create("Hidden room");
+    Selection.Set([entity, geometry, brush]); Selection.ToggleDetail(detail.Id);
+    SceneFolders.MoveSelected(folder);
+    UndoRedo.Clear();
+    SceneFolders.SetVisible(folder, false);
+    Check(!entity.IsEditorVisible && !geometry.IsEditorVisible && !brush.IsEditorVisible && !detailTarget.IsEditorVisible);
+    Check(entity.IsActive && geometry.IsActive && brush.IsActive);
+    var pick = typeof(ObjectPicker).GetMethod("PickAll", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+    Check(((EditorSelectionTarget[])pick.Invoke(null, new object[] { new Vector3(0, 0, 5), -Vector3.UnitZ, 100f, world.GetAllObjects(true) })!).Length == 0);
+    UndoRedo.Undo(); Check(entity.IsEditorVisible && detailTarget.IsEditorVisible);
+    UndoRedo.Redo(); Check(!entity.IsEditorVisible && !detailTarget.IsEditorVisible);
+    var added = SceneObjects.Create(PlaceableType.BrushBox);
+    Selection.Object = added; SceneFolders.MoveSelected(folder);
+    Check(!added.IsEditorVisible);
+    SceneFolders.MoveSelected(null); Check(added.IsEditorVisible);
+    UndoRedo.Undo(); Check(!added.IsEditorVisible);
+    SceneFolders.Select(folder);
+    SceneSelection.Duplicate();
+    Check(Selection.Targets.All(target => !target.IsEditorVisible));
+    UndoRedo.Undo(); UndoRedo.Redo();
+    Check(Selection.Targets.All(target => !target.IsEditorVisible));
+    var editorProperty = typeof(Application).GetProperty(nameof(Application.IsEditor))!;
+    editorProperty.SetValue(null, false);
+    try { Check(entity.IsEditorVisible && detailTarget.IsEditorVisible && added.IsEditorVisible); }
+    finally { editorProperty.SetValue(null, true); }
+    var path = Path.Combine(testRoot, "hidden-folders.level");
+    EditorLevelManager.SaveCurrentLevel(path);
+    EditorLevelManager.OpenLevel(path);
+    Check(!SceneFolders.Capture().Single(item => item.Id == folder).Visible);
+    Check(world.GetAllObjects(true).All(obj => obj.IsActive && !obj.IsEditorVisible));
+    Check(world.Details.All(item => !EditorSelectionTarget.ForDetail(world, item.Id).IsEditorVisible));
+    SceneFolders.Delete(folder);
+    Check(world.GetAllObjects(true).All(obj => obj.IsEditorVisible) && world.HiddenEditorDetails.Count == 0);
+    UndoRedo.Undo(); Check(world.GetAllObjects(true).All(obj => !obj.IsEditorVisible));
+    Check(JsonConvert.DeserializeObject<SceneFolderData>("{\"Name\":\"Legacy\"}")!.Visible);
+    EditorLevelManager.NewLevel();
+    Check(world.HiddenEditorObjects.Count == 0 && world.HiddenEditorDetails.Count == 0);
+});
 RunScene("Scene folders organize mixed objects and Details, roundtrip and preserve membership across undo and duplication", () =>
 {
     var world = Game.Instance.World;
@@ -5708,6 +6399,64 @@ Run("Lightmap cleanup protects all saved and active references and rechecks revi
     Check(File.Exists(newFile) && File.Exists(saved));
     Throws(() => LightmapCleanup.Scan(Path.Combine(root, "Missing")));
 });
+RunScene("Prop fits primitive colliders to offset local bounds and replaces old collision shapes", () =>
+{
+    var prop = Game.Instance.World.Spawn<ProjectShockGL.Placeables.Prop>();
+    var min = new Vector3(1, -2, 3);
+    var max = new Vector3(5, 4, 7);
+    var center = (min + max) * .5f;
+    var half = (max - min) * .5f;
+    var fit = typeof(ProjectShockGL.Placeables.Prop).GetMethod("SetCollision",
+        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+    void Set(ColliderType type) => fit.Invoke(prop, new object[] { type, min, max });
+    Set(ColliderType.Box);
+    var box = prop.GetComponent<BoxCollider>()!;
+    Check(box.Center == center && box.HalfExtents == half && prop.Collider == box);
+    prop.Transform.Position = new Vector3(9, 8, 7);
+    prop.Transform.Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, .7f);
+    prop.Transform.Scale = new Vector3(-2, 3, .5f);
+    Check(Vector3.Distance(box.GetWorldCenter(), prop.Transform.Position +
+        Vector3.Transform(center * prop.Transform.Scale, prop.Transform.Rotation)) < .0001f);
+    Check(box.HalfExtents == half);
+    Set(ColliderType.Sphere);
+    var sphere = prop.GetComponent<SphereCollider>()!;
+    Check(box.IsDestroyed && sphere.Center == center && Math.Abs(sphere.Radius - half.Length()) < .0001f);
+    Set(ColliderType.Capsule);
+    var capsule = prop.GetComponent<CapsuleCollider>()!;
+    Check(sphere.IsDestroyed && capsule.Center == center && capsule.LocalAxis == Vector3.UnitY);
+    var halfCylinder = capsule.Height * .5f - capsule.Radius;
+    foreach (var x in new[] { min.X, max.X })
+    foreach (var y in new[] { min.Y, max.Y })
+    foreach (var z in new[] { min.Z, max.Z })
+    {
+        var point = new Vector3(x, y, z) - center;
+        var nearest = new Vector3(0, Math.Clamp(point.Y, -halfCylinder, halfCylinder), 0);
+        Check(Vector3.Distance(point, nearest) <= capsule.Radius + .0001f);
+    }
+    Set(ColliderType.None);
+    Check(capsule.IsDestroyed && prop.Collider == null && prop.GetComponent<Collider>() == null);
+    prop.Load(new() { ["CollisionType"] = "bOx" }); // Missing model must not create a phantom collider.
+    Check(prop.Collider == null);
+    Throws(() => prop.Load(new() { ["CollisionType"] = "Convex" }));
+    Throws(() => prop.Load(new() { ["CollisionType"] = 99L }));
+});
+Run("Editor session remembers saved levels, handles missing files and separates projects", () =>
+{
+    var directory = Path.Combine(testRoot, "Sessions");
+    var session = EditorSession.GetPath(testRoot, directory);
+    Check(session == EditorSession.GetPath(Path.Combine(testRoot, "."), directory));
+    Check(session != EditorSession.GetPath(Path.Combine(testRoot, "Other"), directory));
+    Check(EditorSession.Read(session) == null);
+    var level = Path.Combine(testRoot, "Remembered.level");
+    EditorLevelManager.SaveLevel(new Level(), level);
+    EditorSession.Write(session, level);
+    Check(EditorSession.Read(session) == level);
+    EditorSession.Write(session, null);
+    Check(EditorSession.Read(session) == null);
+    EditorSession.Write(session, level);
+    File.Delete(level);
+    Check(EditorSession.Read(session) == null);
+});
 if (args.Contains("--imgui"))
 {
     var context = ImGuiNET.ImGui.CreateContext();
@@ -5761,6 +6510,127 @@ if (args.Contains("--imgui"))
                 });
             }
             finally { reportField.SetValue(null, null); }
+        });
+        Run("Scene statistics share runtime metrics, toggle cleanly and stay hidden behind specialised editors", () =>
+        {
+            var stats = new ProjectShockGL.Rendering.RenderStatistics(50, 37, 4, 1234, 320, 240);
+            var text = stats.ToDisplayText(new Vector2(640, 480));
+            Check(text.Contains("FPS:") && text.Contains("CPU Update:") && text.Contains("Audio CPU:"));
+            Check(text.Contains("Draw calls (excl. stats): 50") && text.Contains("World: 37   Post: 4   UI/Debug: 9"));
+            Check(text.Contains("World: 320 x 240   Window: 640 x 480") && text.Contains("Managed memory:"));
+            var wasOpen = UIEditor.Open;
+            var shown = SceneStatistics.Show;
+            try
+            {
+                UIEditor.Open = false;
+                SceneStatistics.Show = false;
+                void DrawStats() => SceneStatistics.Draw(stats, new Vector2(640, 480), new Vector2(20, 30), new Vector2(600, 450));
+                Frame(DrawStats);
+                var hidden = ImGuiNET.ImGui.GetDrawData().TotalVtxCount;
+                SceneStatistics.Show = true;
+                Frame(DrawStats);
+                Check(ImGuiNET.ImGui.GetDrawData().TotalVtxCount > hidden);
+                UIEditor.Open = true;
+                Frame(DrawStats);
+                Check(ImGuiNET.ImGui.GetDrawData().TotalVtxCount == hidden);
+                UIEditor.Open = false;
+                SceneStatistics.Show = false;
+                Frame(DrawStats);
+                Check(ImGuiNET.ImGui.GetDrawData().TotalVtxCount == hidden);
+            }
+            finally { UIEditor.Open = wasOpen; SceneStatistics.Show = shown; }
+        });
+        Run("Post Processing Editor draws effect controls, saves and guards closing modified profiles", () =>
+        {
+            var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+            var editor = typeof(PostProcessingEditor);
+            PostProcessingEditor.Dispose();
+            var document = new PostProcessDocument(Path.Combine(testRoot, "PostProcessProfiles"));
+            editor.GetField("_document", flags)!.SetValue(null, document);
+            editor.GetField("_live", flags)!.SetValue(null, false);
+            PostProcessingEditor.Toggle();
+            void Controls()
+            {
+                ImGuiNET.ImGui.Begin("Post effect controls");
+                editor.GetMethod("DrawEffects", flags)!.Invoke(null, [document.Profile.Effects]);
+                ImGuiNET.ImGui.End();
+            }
+            try
+            {
+                Frame(Controls);
+                Frame(Controls, 15, 52, true);
+                Frame(Controls, 15, 52, false);
+                Check(document.Profile.Effects.ColorAdjustment.Enabled && document.IsDirty);
+                Frame(PostProcessingEditor.Draw);
+                Check(ImGuiNET.ImGui.GetDrawData().TotalVtxCount > 0);
+                PostProcessingEditor.RequestClose();
+                Check(PostProcessingEditor.Open && editor.GetField("_pending", flags)!.GetValue(null) is Action);
+                Frame(PostProcessingEditor.Draw);
+                Frame(() =>
+                {
+                    ImGuiNET.ImGui.Begin("Post Processing Editor###Post Processing Editor");
+                    if (ImGuiNET.ImGui.BeginPopupModal("Unsaved post processing profile"))
+                    {
+                        ImGuiNET.ImGui.CloseCurrentPopup();
+                        ImGuiNET.ImGui.EndPopup();
+                    }
+                    ImGuiNET.ImGui.End();
+                });
+                editor.GetField("_pending", flags)!.SetValue(null, null);
+                Check(PostProcessingEditor.Open && PostProcessingEditor.IsDirty);
+                var path = Path.Combine(document.DirectoryPath, "EditorWindow.json");
+                document.Save(path);
+                document.Profile.Effects.Grain.Intensity = .2f;
+                Check((bool)editor.GetMethod("Save", flags)!.Invoke(null, [false])!);
+                Check(PostProcessProfile.Read(path).Effects.Grain.Intensity == .2f && !PostProcessingEditor.IsDirty);
+                PostProcessingEditor.RequestClose();
+                Check(!PostProcessingEditor.Open);
+                PostProcessingEditor.Toggle();
+                document.Profile.Effects.Grain.Intensity = .4f;
+                Check(!PostProcessingEditor.AllowClose() && PostProcessingEditor.Open);
+                editor.GetField("_pending", flags)!.SetValue(null, null);
+                document.Discard();
+                PostProcessingEditor.RequestClose();
+                Check(!PostProcessingEditor.Open && !PostProcessingEditor.IsDirty);
+            }
+            finally { PostProcessingEditor.Dispose(); }
+        });
+        Run("UI Editor close requests preserve unsaved work and allow cancellation or discard", () =>
+        {
+            var flags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+            var editor = typeof(UIEditor);
+            var dirty = editor.GetField("_dirty", flags)!;
+            var pending = editor.GetField("_pending", flags)!;
+            editor.GetMethod("ResetHistory", flags)!.Invoke(null, null);
+            UIEditor.Open = true;
+            UIEditor.Toggle();
+            Check(!UIEditor.Open && pending.GetValue(null) == null);
+            UIEditor.Open = true;
+            ((ProjectShockGL.UI.UIAsset)editor.GetField("_asset", flags)!.GetValue(null)!).Root.Name += "Changed";
+            dirty.SetValue(null, true);
+            UIEditor.Toggle();
+            Check(UIEditor.Open && UIEditor.IsDirty && pending.GetValue(null) is Action);
+            Frame(UIEditor.Draw);
+            Frame(UIEditor.Draw);
+            Check(UIEditor.Open && UIEditor.IsDirty);
+            Frame(() =>
+            {
+                ImGuiNET.ImGui.Begin("UI Editor###UI Editor");
+                if (ImGuiNET.ImGui.BeginPopupModal("Unsaved UI screen"))
+                {
+                    ImGuiNET.ImGui.CloseCurrentPopup();
+                    ImGuiNET.ImGui.EndPopup();
+                }
+                ImGuiNET.ImGui.End();
+            });
+            pending.SetValue(null, null); // Cancel keeps the document intact.
+            Check(UIEditor.Open && UIEditor.IsDirty);
+            UIEditor.RequestClose(); // The title-bar close uses this same request.
+            var close = (Action)pending.GetValue(null)!;
+            pending.SetValue(null, null);
+            close();
+            Check(!UIEditor.Open && !UIEditor.IsDirty);
+            editor.GetMethod("ResetHistory", flags)!.Invoke(null, null);
         });
         Run("UI Editor supports layout creation, property controls, duplication and undo", () =>
         {
@@ -5831,6 +6701,8 @@ if (args.Contains("--imgui"))
                 }
                 Frame(UserSettingsEditor.Draw);
                 Check(ImGuiNET.ImGui.GetDrawData().TotalVtxCount > 0);
+                UserSettingsEditor.Toggle();
+                Check(UserSettingsEditor.Open && document.IsDirty);
                 Check(!UserSettingsEditor.AllowClose() && UserSettingsEditor.Open);
                 Frame(UserSettingsEditor.Draw);
                 Check(ImGuiNET.ImGui.GetDrawData().TotalVtxCount > 0);
@@ -5858,6 +6730,8 @@ if (args.Contains("--imgui"))
                 Check(ProjectShockGL.Audio.Audio.GetGroup("Effects")!.Volume==.25f);
                 document.Asset.Groups.Add(new ProjectShockGL.Audio.AudioGroupData{Name="Ambience",Parent="Effects"});
                 Frame(AudioGroupsEditor.Draw);
+                AudioGroupsEditor.Toggle();
+                Check(AudioGroupsEditor.Open && document.IsDirty);
                 Check(!AudioGroupsEditor.AllowClose() && AudioGroupsEditor.Open);
                 Frame(AudioGroupsEditor.Draw);
                 Check(ImGuiNET.ImGui.GetDrawData().TotalVtxCount>0);
@@ -5894,6 +6768,61 @@ if (args.Contains("--imgui"))
             }
             finally { BrushTextureWindow.Open = false; }
         });
+        RunScene("Outputs window edits the selected Entity and keeps history across selection changes and close", () =>
+        {
+            var first = (Entity)SceneObjects.Create(PlaceableType.Entity, "Check");
+            var second = (Entity)SceneObjects.Create(PlaceableType.Entity, "Check");
+            Selection.Object = first;
+            UndoRedo.Clear();
+            OutputsWindow.Show();
+            try
+            {
+                Frame(OutputsWindow.Draw);
+                for (var y = 45; y < 100 && first.Outputs.Count == 0; y += 3)
+                {
+                    Frame(OutputsWindow.Draw, 30, y, true);
+                    Frame(OutputsWindow.Draw, 30, y, false);
+                }
+                Check(first.Outputs.Count == 1 && second.Outputs.Count == 0);
+                UndoRedo.Undo(); Check(first.Outputs.Count == 0);
+                UndoRedo.Redo(); Check(first.Outputs.Count == 1);
+                Frame(OutputsWindow.Draw);
+                Frame(OutputsWindow.Draw, 35, 74, true);
+                Frame(OutputsWindow.Draw, 35, 74, false);
+                Check(io.WantTextInput);
+                foreach (var ch in "ManualEvent")
+                {
+                    io.AddInputCharacter(ch);
+                    Frame(OutputsWindow.Draw);
+                }
+                Check(first.Outputs[0].Event == "ManualEvent");
+                Selection.Object = second;
+                Frame(OutputsWindow.Draw);
+                UndoRedo.Undo();
+                Check(first.Outputs[0].Event == "" && second.Outputs.Count == 0);
+                UndoRedo.Redo(); Check(first.Outputs[0].Event == "ManualEvent");
+                Selection.Object = first;
+                Frame(OutputsWindow.Draw);
+                Frame(OutputsWindow.Draw, 35, 74, true);
+                Frame(OutputsWindow.Draw, 35, 74, false);
+                io.AddInputCharacter('X'); Frame(OutputsWindow.Draw);
+                Check(first.Outputs[0].Event != "ManualEvent");
+                OutputsWindow.Open = false;
+                UndoRedo.Undo(); Check(first.Outputs[0].Event == "ManualEvent");
+                OutputsWindow.Open = true;
+                Selection.Set([first, second]); Frame(OutputsWindow.Draw);
+                Check(first.Outputs.Count == 1 && second.Outputs.Count == 0);
+                Selection.Object = null; Frame(OutputsWindow.Draw);
+                Selection.Object = first;
+                SceneObjects.Delete(first);
+                Frame(OutputsWindow.Draw);
+                UndoRedo.Undo();
+                Frame(OutputsWindow.Draw);
+                var restored = (Entity)Selection.Object!;
+                Check(restored.Outputs[0].Event == "ManualEvent");
+            }
+            finally { OutputsWindow.Open = false; }
+        });
         RunScene("Real Scene folders select their contents and accept a multi-object drag", () =>
         {
             var a = SceneObjects.Create(PlaceableType.BrushBox);
@@ -5921,12 +6850,51 @@ if (args.Contains("--imgui"))
             Check(SceneFolders.Capture().Single(folder => folder.Id == second).ObjectIds.Length == 2);
             UndoRedo.Undo();
             Check(SceneFolders.Capture().Single(folder => folder.Id == first).ObjectIds.Length == 2);
-            Frame(FoldersPanel, 12, 52, true);
-            Frame(FoldersPanel, 12, 52, false);
+            Frame(FoldersPanel, 42, 52, true);
+            Frame(FoldersPanel, 42, 52, false);
             Check(!SceneFolders.Capture().Single(folder => folder.Id == first).Expanded && Selection.Objects.Length == 2);
+            Frame(FoldersPanel, 42, 52, true);
+            Frame(FoldersPanel, 42, 52, false);
+            Check(SceneFolders.Capture().Single(folder => folder.Id == first).Expanded);
             Frame(FoldersPanel, 12, 52, true);
             Frame(FoldersPanel, 12, 52, false);
-            Check(SceneFolders.Capture().Single(folder => folder.Id == first).Expanded);
+            Check(!SceneFolders.Capture().Single(folder => folder.Id == first).Visible && !a.IsEditorVisible && !b.IsEditorVisible);
+            UndoRedo.Undo(); Check(a.IsEditorVisible && b.IsEditorVisible);
+        });
+        Run("Entity class picker searches and fills Class without altering asset parameters", () =>
+        {
+            var flags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+            var editor = typeof(EntityAssetEditor);
+            var documentField = editor.GetField("_document", flags)!;
+            var previous = documentField.GetValue(null);
+            var document = new EntityAssetDocument(Path.Combine(testRoot, "Entities"));
+            document.Parameters.Add(new EntityAssetParameter { Key = "Keep", Value = "Unchanged" });
+            documentField.SetValue(null, document);
+            var first = true;
+            void DrawPicker()
+            {
+                ImGuiNET.ImGui.Begin("Class picker check");
+                if (first)
+                {
+                    first = false;
+                    editor.GetField("_classes", flags)!.SetValue(null, EntityClassCatalog.GetClasses());
+                    editor.GetField("_classSearch", flags)!.SetValue(null, "CheckEntity, EditorChecks");
+                    ImGuiNET.ImGui.OpenPopup("Choose Entity class");
+                }
+                if (ImGuiNET.ImGui.IsPopupOpen("Choose Entity class")) ImGuiNET.ImGui.SetNextWindowPos(new Vector2(100, 100));
+                editor.GetMethod("DrawClassPicker", flags)!.Invoke(null, null);
+                ImGuiNET.ImGui.End();
+            }
+            try
+            {
+                Frame(DrawPicker);
+                Frame(DrawPicker);
+                Frame(DrawPicker, 140, 143, true);
+                Frame(DrawPicker, 140, 143, false);
+                Check(document.Class == "CheckEntity, EditorChecks" && document.AssetId == null &&
+                    document.Parameters.Single().Value == "Unchanged" && document.IsDirty);
+            }
+            finally { documentField.SetValue(null, previous); }
         });
         Run("Real entity asset editor draws its draft and confirms unsaved New and close actions", () =>
         {
@@ -5943,6 +6911,8 @@ if (args.Contains("--imgui"))
                 document.Parameters.Add(new EntityAssetParameter { Key = "Enabled", Kind = EntityParameterKind.Boolean, Value = "true" });
                 Frame(EntityAssetEditor.Draw);
                 Check(ImGuiNET.ImGui.GetDrawData().TotalVtxCount > 0 && document.IsDirty && document.AssetId == null);
+                EntityAssetEditor.Toggle();
+                Check(EntityAssetEditor.Open && document.IsDirty);
                 Check(!EntityAssetEditor.AllowClose());
                 Frame(EntityAssetEditor.Draw);
                 Check(ImGuiNET.ImGui.IsPopupOpen("Unsaved entity asset", ImGuiNET.ImGuiPopupFlags.AnyPopupId));
@@ -6064,20 +7034,22 @@ if (args.Contains("--imgui"))
             sizeField.SetValue(null, new Vector2(1280, 768));
             var drawScene = typeof(Editor).GetMethod("DrawHierarchy", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
             void Scene() => drawScene.Invoke(null, null);
+            var firstRowY = Editor.SceneMin.Y + 28;
+            var secondRowY = firstRowY + 17;
             try
             {
                 Frame(Scene);
-                Frame(Scene, 30, 110);
-                Frame(Scene, 30, 110, true); Frame(Scene, 30, 110, false);
+                Frame(Scene, 30, firstRowY);
+                Frame(Scene, 30, firstRowY, true); Frame(Scene, 30, firstRowY, false);
                 Check(Selection.Object == a && Selection.Objects.Length == 1);
                 io.AddKeyEvent(ImGuiNET.ImGuiKey.ModCtrl, true);
-                Frame(Scene, 30, 127);
-                Frame(Scene, 30, 127, true); Frame(Scene, 30, 127, false);
+                Frame(Scene, 30, secondRowY);
+                Frame(Scene, 30, secondRowY, true); Frame(Scene, 30, secondRowY, false);
                 Check(Selection.Contains(a) && Selection.Contains(b) && Selection.Objects.Length == 2);
                 Frame(Inspector.Draw, 30, 110, true); Frame(Inspector.Draw, 80, 110, true); Frame(Inspector.Draw, 80, 110, false);
                 Check(a.Transform.Position == Vector3.Zero && b.Transform.Position == Vector3.Zero);
-                Frame(Scene); Frame(Scene, 30, 110);
-                Frame(Scene, 30, 110, true); Frame(Scene, 30, 110, false);
+                Frame(Scene); Frame(Scene, 30, firstRowY);
+                Frame(Scene, 30, firstRowY, true); Frame(Scene, 30, firstRowY, false);
                 Check(Selection.Object == b && Selection.Objects.Length == 1);
             }
             finally
@@ -6202,10 +7174,10 @@ if (args.Contains("--imgui"))
         {
             var world = Game.Instance.World;
             Frame(Palette.Draw);
-            for (var y=48;y<=78 && world.GetAllObjects(true).Length==0;y+=3)
+            for (var y=800;y<=895 && world.GetAllObjects(true).Length==0;y+=3)
             {
-                Frame(Palette.Draw,20,y,true);
-                Frame(Palette.Draw,20,y,false);
+                Frame(Palette.Draw,100,y,true);
+                Frame(Palette.Draw,100,y,false);
             }
             var brush = Selection.Object as BrushBox;
             Check(brush != null && UndoRedo.CanUndo);
@@ -6558,4 +7530,18 @@ public static class RegisteredActionCheck
     public static int Value;
     [ProjectShockGL.UI.UIAction("Check/Registered action")]
     public static void SetValue(int value) => Value = value;
+}
+public sealed class LeverEventReceiver : Entity
+{
+    public List<string> Events { get; } = [];
+    [Input("Record")] public void Record(string value) => Events.Add(value);
+}
+public abstract class EntityPickerAbstractCheck : Entity { }
+public sealed class EntityPickerGenericCheck<T> : Entity { }
+public sealed class EntityPickerConstructorCheck : Entity { public EntityPickerConstructorCheck(int value) { } }
+internal sealed class EntityPickerHiddenCheck : Entity { }
+public sealed class EntityPickerInstanceCheck : Entity
+{
+    public static int Constructions;
+    public EntityPickerInstanceCheck() { Constructions++; }
 }

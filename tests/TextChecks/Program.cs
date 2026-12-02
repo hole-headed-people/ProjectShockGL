@@ -126,6 +126,98 @@ void Render()
         "[Content]\nCustomPath=" + Path.Combine(root, "StarterContent") + "\n");
     Settings.Initialize();
     Content.Initialize(gl);
+    {
+        var world = new World();
+        try
+        {
+            var prop = world.Spawn<ProjectShockGL.Placeables.Prop>();
+            ProjectShockGL.Core.Rigidbody? previousBody = null;
+            foreach (var type in new[] { "Box", "Sphere", "Capsule", "None", "Box" })
+            {
+                var parameters = Newtonsoft.Json.JsonConvert.DeserializeObject<Dictionary<string, object>>(
+                    "{\"Mesh\":\"Cube\",\"CollisionType\":\"" + type + "\"}")!;
+                prop.Load(parameters);
+                var mesh = prop.GetComponent<ProjectShockGL.Core.MeshComponent>()!.Mesh!;
+                Check(mesh != null && ReferenceEquals(mesh, Content.LoadMesh("Cube")));
+                if (type == "None")
+                {
+                    Check(prop.Collider == null && prop.Rigidbody == null && previousBody!.IsDestroyed);
+                    previousBody = null;
+                    continue;
+                }
+                var body = prop.Rigidbody!;
+                Check(body != null && (previousBody == null || ReferenceEquals(body, previousBody)));
+                if (previousBody != null) Check(!body.IsEnabled && body.Mass == 3);
+                body.IsEnabled = false;
+                body.Mass = 3;
+                previousBody = body;
+                Check(prop.Collider!.Center == mesh.BoundsCenter);
+                Check(type switch
+                {
+                    "Box" => prop.Collider is ProjectShockGL.Core.BoxCollider box && box.HalfExtents == mesh.BoundsHalfExtents,
+                    "Sphere" => prop.Collider is ProjectShockGL.Core.SphereCollider,
+                    _ => prop.Collider is ProjectShockGL.Core.CapsuleCollider
+                });
+            }
+            prop.Load(new() { ["Mesh"] = "Cube" });
+            Check(prop.Collider == null);
+            Console.WriteLine("PASS: Prop loads CollisionType from JSON with a real Content mesh and fits local bounds");
+            var shaderArguments = Newtonsoft.Json.JsonConvert.DeserializeObject<Dictionary<string, object>>("""
+                {"FragmentShader":"Pulse","ShaderParameters":{"uPulseSpeed":2,"uPulseStrength":0.5,"uPulseColor":[1,0.8,0.4]}}
+                """)!;
+            prop.Load(shaderArguments);
+            var component = prop.GetComponent<ProjectShockGL.Core.MeshComponent>()!;
+            Check(ReferenceEquals(component.Shader, Content.LoadShaderProgram("Lit", "Pulse")));
+            var uniforms = component.ShaderParameters.Values.ToDictionary(pair => pair.Key, pair => pair.Value);
+            Check(uniforms["uPulseSpeed"] is float speed && speed == 2f);
+            Check(uniforms["uPulseColor"] is Vector3 color && color == new Vector3(1, .8f, .4f));
+            var otherProp = world.Spawn<ProjectShockGL.Placeables.Prop>();
+            otherProp.Load(shaderArguments);
+            component.ShaderParameters.Set("uPulseStrength", .1f);
+            Check((float)otherProp.GetComponent<ProjectShockGL.Core.MeshComponent>()!.ShaderParameters.Values
+                .Single(pair => pair.Key == "uPulseStrength").Value == .5f);
+            Throws<InvalidDataException>(() => prop.Load(new() { ["FragmentShader"] = "Pulse",
+                ["ShaderParameters"] = new Dictionary<string, object> { ["uPulseColor"] = new[] { 1, 2 } } }));
+            Throws<InvalidDataException>(() => prop.Load(new() { ["FragmentShader"] = "Pulse",
+                ["ShaderParameters"] = new Dictionary<string, object> { ["uModel"] = 1 } }));
+            Throws<InvalidDataException>(() => prop.Load(new() { ["ShaderParameters"] = "not an object" }));
+            Throws<InvalidDataException>(() => prop.Load(new() { ["VertexShader"] = 3 }));
+            Throws<FileNotFoundException>(() => prop.Load(new() { ["FragmentShader"] = "MissingPropShader" }));
+            prop.Load(new() { ["VertexShader"] = "Deform", ["FragmentShader"] = "Lit",
+                ["ShaderParameters"] = new Dictionary<string, object> { ["uAmplitude"] = 1 } });
+            Check(ReferenceEquals(component.Shader, Content.LoadShaderProgram("Deform", "Lit")));
+            prop.Load(new());
+            Check(component.Shader == null && !component.ShaderParameters.Values.Any());
+            Console.WriteLine("PASS: Prop shader asset parameters convert JSON types, stay independent, validate and reset on reload");
+        }
+        finally { world.Clear(); }
+    }
+    {
+        var world = new World();
+        var editor = typeof(Application).GetProperty(nameof(Application.IsEditor))!;
+        var previous = Application.IsEditor;
+        try
+        {
+            var detail = world.Details.Add(new ProjectShockGL.Core.DetailPlacement { AssetPath = "ExampleCube" });
+            int Count()
+            {
+                var queue = new RenderQueue();
+                world.Render(queue, false);
+                return queue.Commands.OfType<InstancedMeshCommand>().Sum(command => command.Instances.Count);
+            }
+            editor.SetValue(null, true);
+            Check(Count() == 1);
+            world.HiddenEditorDetails.Add(detail.Id);
+            Check(Count() == 0);
+            world.HiddenEditorDetails.Clear();
+            Check(Count() == 1);
+            world.HiddenEditorDetails.Add(detail.Id);
+            editor.SetValue(null, false);
+            Check(Count() == 1);
+            Console.WriteLine("PASS: Detail folder visibility rebuilds editor instances and never hides runtime instances");
+        }
+        finally { world.Clear(); editor.SetValue(null, previous); }
+    }
     var corruptTexture = Path.Combine(AppContext.BaseDirectory, "CorruptTexture.png");
     File.WriteAllText(corruptTexture, "not an image");
     try
@@ -1051,6 +1143,15 @@ void Render()
             Check(particles.ParticleCount==7);
             type.GetMethod("RestartPreview",flags)!.Invoke(null,null);
             Check(particles.ParticleCount==7);
+            document.Set("StopAction", ProjectShockGL.Core.ParticleStopAction.Destroy);
+            Frame();
+            Check(document.Asset.StopAction == ProjectShockGL.Core.ParticleStopAction.Destroy &&
+                particles.StopAction == ProjectShockGL.Core.ParticleStopAction.None);
+            particles.Update(5);
+            Check(!particles.Owner.IsDestroyed && particles.Owner.IsActive && particles.ParticleCount == 0);
+            type.GetMethod("RestartPreview", flags)!.Invoke(null, null);
+            Frame();
+            Check(particles.ParticleCount == 7 && !particles.Owner.IsDestroyed);
             document.Set("EmissionMode",ProjectShockGL.Core.ParticleEmissionMode.Continuous);
             document.Set("Offset",Vector3.Zero);
             Frame();
@@ -1083,6 +1184,103 @@ void Render()
             Time.TimeScale=gameTimeScale;
             ProjectShockGL.Environment.Apply(savedParticleEnvironment);
             ImGuiNET.ImGui.DestroyContext(particleContext);
+        }
+    }
+    {
+        var shaderContext=ImGuiNET.ImGui.CreateContext();
+        var type=typeof(ProjectShockGLEditor.ShaderEditor);
+        var flags=System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic;
+        var environment=ProjectShockGL.Environment.Capture();
+        var active=Camera.Active;
+        var cacheField=typeof(Content).GetField("AssetPrograms",flags)!;
+        var cachedBefore=((System.Collections.IDictionary)cacheField.GetValue(null)!).Count;
+        ShaderProgram? lastProgram=null;
+        try
+        {
+            var io=ImGuiNET.ImGui.GetIO();
+            unsafe{io.NativePtr->IniFilename=null;io.NativePtr->LogFilename=null;io.Fonts.GetTexDataAsRGBA32(out byte* pixels,out int width,out int height);}
+            io.DisplaySize=new Vector2(1280,800);io.DeltaTime=.016f;
+            ProjectShockGL.Environment.SkyColorEnabled=true;
+            ProjectShockGL.Environment.SkyColor=Color.White;
+            ProjectShockGL.Environment.DynamicAmbientColorEnabled=true;
+            ProjectShockGL.Environment.DynamicAmbientColor=Color.White;
+            ProjectShockGLEditor.ShaderEditor.Toggle();
+            void Frame(){ImGuiNET.ImGui.NewFrame();ImGuiNET.ImGui.SetNextWindowPos(new Vector2(20,20));ProjectShockGLEditor.ShaderEditor.Draw();ImGuiNET.ImGui.Render();}
+            bool Compile()=>(bool)type.GetMethod("Compile",flags)!.Invoke(null,null)!;
+            Frame();Frame();
+            Check(ImGuiNET.ImGui.GetDrawData().TotalVtxCount>0);
+            var document=(ProjectShockGLEditor.ShaderAssetDocument)type.GetField("_document",flags)!.GetValue(null)!;
+            var shaderEditorProgram=(ShaderProgram)type.GetField("_program",flags)!.GetValue(null)!;
+            var target=(RenderTexture)type.GetField("_target",flags)!.GetValue(null)!;
+            var editorMeshes=(System.Collections.IDictionary)type.GetField("Meshes",flags)!.GetValue(null)!;
+            Check(shaderEditorProgram.Handle!=0 && gl.IsTexture(target.Texture.Handle));
+            byte[] PreviewPixels()
+            {
+                var activeTexture=gl.GetInteger(GetPName.ActiveTexture);gl.ActiveTexture(TextureUnit.Texture0);
+                var binding=gl.GetInteger(GetPName.TextureBinding2D);gl.BindTexture(TextureTarget.Texture2D,target.Texture.Handle);
+                var result=new byte[target.Width*target.Height*4];
+                unsafe{fixed(byte* data=result)gl.GetTexImage(TextureTarget.Texture2D,0,PixelFormat.Rgba,PixelType.UnsignedByte,data);}
+                gl.BindTexture(TextureTarget.Texture2D,(uint)binding);gl.ActiveTexture((TextureUnit)activeTexture);
+                return result;
+            }
+            var neutralPixels=PreviewPixels();
+            Check(neutralPixels[0]<40 && neutralPixels[1]<40 && neutralPixels[2]<40);
+            Check(ProjectShockGL.Environment.SkyColorEnabled && ProjectShockGL.Environment.SkyColor.Equals(Color.White));
+            Check(ProjectShockGL.Environment.DynamicAmbientColorEnabled && ProjectShockGL.Environment.DynamicAmbientColor.Equals(Color.White));
+            var beforeTyping=document.Text;
+            io.AddMousePosEvent(120,100);Frame();
+            io.AddMouseButtonEvent(0,true);Frame();io.AddMouseButtonEvent(0,false);Frame();
+            io.AddInputCharactersUTF8(" ");Frame();
+            Check(document.Text!=beforeTyping && document.IsDirty);
+            io.AddKeyEvent(ImGuiNET.ImGuiKey.ModCtrl,true);io.AddKeyEvent(ImGuiNET.ImGuiKey.Z,true);Frame();
+            io.AddKeyEvent(ImGuiNET.ImGuiKey.Z,false);io.AddKeyEvent(ImGuiNET.ImGuiKey.ModCtrl,false);Frame();
+            Check(document.Text==beforeTyping);
+            io.AddMousePosEvent(1275,795);Frame();
+            io.AddMouseButtonEvent(0,true);Frame();io.AddMouseButtonEvent(0,false);Frame();
+            var oldPixels=PreviewPixels();
+            document.Text="Surface = Lit\nOutputs\n Emission = MissingName";
+            Check(!Compile());
+            Check(ReferenceEquals(shaderEditorProgram,type.GetField("_program",flags)!.GetValue(null)) && shaderEditorProgram.Handle!=0);
+            var location=(ProjectShockGL.Core.ShaderSourceLocation)type.GetField("_errorLocation",flags)!.GetValue(null)!;
+            Check(location.Line==3 && location.Column==13);
+            Check(PreviewPixels().SequenceEqual(oldPixels));Frame();
+            Check(PreviewPixels().SequenceEqual(oldPixels));
+            document.Text="Surface = Lit\nFunctions\nA(): Float\n{\n return A()\n}\nOutputs\n Emission = Vector3(0)";
+            Check(!Compile());
+            Check(ReferenceEquals(shaderEditorProgram,type.GetField("_program",flags)!.GetValue(null)));
+            location=(ProjectShockGL.Core.ShaderSourceLocation)type.GetField("_errorLocation",flags)!.GetValue(null)!;
+            Check(location.Line==5 && location.Column==9);
+            Check(PreviewPixels().SequenceEqual(oldPixels));
+            document.Text="Surface = Unlit\nParameters\n Tex: Texture = Missing/ShaderEditorTexture\nOutputs\n BaseColor = Sample(Tex, UV)";
+            Check(!Compile());Check(ReferenceEquals(shaderEditorProgram,type.GetField("_program",flags)!.GetValue(null)));
+            Check(PreviewPixels().SequenceEqual(oldPixels));
+            document.Text="Surface = Unlit\nFog = Off\nOutputs\n BaseColor = Color(.2,.4,.6,1)\n VertexPosition = LocalPosition + WorldNormal * .05";
+            Check(Compile());Check(shaderEditorProgram.Handle==0);
+            lastProgram=(ShaderProgram)type.GetField("_program",flags)!.GetValue(null)!;
+            Check(lastProgram.Handle!=0);
+            for(var shape=0;shape<3;shape++)
+            {
+                type.GetField("_shape",flags)!.SetValue(null,shape);
+                var mesh=(Mesh)type.GetMethod("PreviewMesh",flags)!.Invoke(null,new object[]{shape})!;
+                var component=(ProjectShockGL.Core.MeshComponent)type.GetField("_mesh",flags)!.GetValue(null)!;
+                component.Mesh=mesh;Frame();
+            }
+            Check(editorMeshes.Count==3);
+            Check(ReferenceEquals(active,Camera.Active));
+            Check(ProjectShockGL.Environment.Capture().FogColor.Equals(environment.FogColor));
+            Check(((System.Collections.IDictionary)cacheField.GetValue(null)!).Count==cachedBefore);
+            ProjectShockGLEditor.ShaderEditor.RequestClose();Frame();
+            Check(ProjectShockGLEditor.ShaderEditor.Open); // Unsaved changes keep the window open.
+            document.DiscardChanges();
+            type.GetMethod("Close",flags)!.Invoke(null,null);
+            Check(!ProjectShockGLEditor.ShaderEditor.Open && lastProgram.Handle==0 && target.IsDisposed);
+            Console.WriteLine("PASS: Shader Editor draws numbered source, compiles owned previews, retains pixels/shaderEditorProgram on errors, changes models, guards close and frees GPU resources");
+        }
+        finally
+        {
+            ProjectShockGLEditor.ShaderEditor.Dispose();
+            ProjectShockGL.Environment.Apply(environment);
+            ImGuiNET.ImGui.DestroyContext(shaderContext);
         }
     }
     var lightWorld = new World();
@@ -1335,6 +1533,125 @@ void Render()
                 unsafe { fixed (byte* data = pixel) gl.ReadPixels(320, 120, 1, 1, PixelFormat.Rgba, PixelType.UnsignedByte, data); }
                 return pixel;
             }
+            var lineOwner = new ProjectShockGL.Core.Object();
+            var line = lineOwner.AddComponent<ProjectShockGL.Core.LineComponent>();
+            line.Points = [new(-1, 0, -3), new(1, 0, -3)];
+            line.Space = ProjectShockGL.Core.LineSpace.World;
+            line.Width = .2f;
+            line.Color = Color.Red;
+            void DrawTestLine()
+            {
+                var queue = new RenderQueue();
+                line.Render(queue);
+                queue.Flush(surfaceGraphics);
+            }
+            surfaceGraphics.BeginDraw(surfaceCamera);
+            DrawTestLine();
+            Check(SurfacePixel()[0] > 240);
+            surfaceGraphics.EndDraw();
+            surfaceGraphics.BeginDraw(surfaceCamera);
+            surfaceGraphics.DrawQuad(new(0, 0, -2), Quaternion.Identity, new Vector2(3),
+                Content.GetWhitePixel(), Color.Green, surfaceMode: SurfaceMode.Opaque);
+            DrawTestLine();
+            Check(SurfacePixel()[1] > 240 && SurfacePixel()[0] < 3);
+            surfaceGraphics.EndDraw();
+            line.Space = ProjectShockGL.Core.LineSpace.Local;
+            lineOwner.Transform.Position = new(0, 0, -3);
+            line.Points = [new(-1, 0, 0), Vector3.Zero, Vector3.Zero, new(1, 0, 0)];
+            surfaceGraphics.BeginDraw(surfaceCamera);
+            DrawTestLine();
+            Check(SurfacePixel()[0] > 240);
+            surfaceGraphics.EndDraw();
+            var lineVerticesField = typeof(ProjectShockGL.Core.LineComponent).GetField("_vertices",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+            foreach (var cameraPosition in new[] { Vector3.Zero, new Vector3(2, 1, 1) })
+            foreach (var corner in new[] { new Vector3(0, 1, 0), new Vector3(-.999f, .001f, 0), new Vector3(-1, 0, 0) })
+            {
+                surfaceCamera.Transform.Position = cameraPosition;
+                line.Points = [new(-1, 0, 0), Vector3.Zero, Vector3.Zero, corner];
+                surfaceGraphics.BeginDraw(surfaceCamera);
+                DrawTestLine();
+                surfaceGraphics.EndDraw();
+                var vertices = (float[])lineVerticesField.GetValue(line)!;
+                Check(vertices.Take(64).All(float.IsFinite));
+                // Both sides and texture coordinates coincide exactly across the joint.
+                for (var axis = 0; axis < 3; axis++)
+                {
+                    Near(vertices[24 + axis], vertices[32 + axis]);
+                    Near(vertices[16 + axis], vertices[40 + axis]);
+                }
+                Near(vertices[30], vertices[38]);
+                Near(vertices[22], vertices[46]);
+                var edge = new Vector3(vertices[16], vertices[17], vertices[18]);
+                var knot = lineOwner.Transform.Position;
+                Check(Vector3.Distance(edge, knot) <= line.Width * 2 + .00001f);
+                if (corner == Vector3.UnitY && cameraPosition == Vector3.Zero)
+                {
+                    // A right-angle miter retains the requested perpendicular half-width on both legs.
+                    Near(MathF.Abs(edge.X - knot.X), line.Width * .5f);
+                    Near(MathF.Abs(edge.Y - knot.Y), line.Width * .5f);
+                }
+            }
+            surfaceCamera.Transform.Position = Vector3.Zero;
+            Console.WriteLine("PASS: Line joints share both edges and UVs, preserve right-angle width and bound hairpins for different cameras");
+            foreach (var textureMode in Enum.GetValues<ProjectShockGL.Core.LineTextureMode>())
+            {
+                line.TextureMode = textureMode;
+                line.Points = [Vector3.Zero, new Vector3(2, 0, 0), new Vector3(2, 3, 0)];
+                surfaceGraphics.BeginDraw(surfaceCamera);
+                DrawTestLine();
+                surfaceGraphics.EndDraw();
+                var vertices = (float[])lineVerticesField.GetValue(line)!;
+                Near(vertices[6], 0);
+                Near(vertices[22], textureMode == ProjectShockGL.Core.LineTextureMode.Stretch ? .4f : 2);
+                Near(vertices[54], textureMode == ProjectShockGL.Core.LineTextureMode.Stretch ? 1 : 5);
+                Near(vertices[22], vertices[38]);
+            }
+            Console.WriteLine("PASS: Line texture Stretch spans the complete polyline, Tile retains world distance and joint UVs remain continuous");
+            line.Points = [Vector3.Zero, Vector3.Zero];
+            surfaceGraphics.BeginDraw(surfaceCamera);
+            DrawTestLine();
+            surfaceGraphics.EndDraw();
+            line.Destroy();
+            Check(line.IsDestroyed);
+            Console.WriteLine("PASS: LineComponent renders world/local polylines, respects scene depth, skips duplicate points and releases resources");
+            var consoleType = typeof(UIManager).Assembly.GetType("ProjectShockGL.UI.GameConsole")!;
+            var console = (IDisposable)Activator.CreateInstance(consoleType)!;
+            var consoleHidden = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            var consoleView = (Widget)consoleType.GetField("_view", consoleHidden)!.GetValue(console)!;
+            var consoleCanvas = (Canvas)consoleType.GetField("_canvas", consoleHidden)!.GetValue(console)!;
+            try
+            {
+                for (var i = 0; i < 1002; i++) Log.Print("Console history " + i);
+                Log.PrintWarning("Console warning\nsecond line");
+                Log.PrintError("Console error");
+                consoleType.GetMethod("SetOpen", consoleHidden)!.Invoke(console, [true]);
+                Check(Input.GameplayBlocked);
+                consoleType.GetMethod("Resize")!.Invoke(console, [new Vector2(640, 240)]);
+                consoleCanvas.Update(0);
+                var rows = consoleView.Children.OfType<Text>().ToArray();
+                Check(rows.Length == 1000);
+                Check(rows[^1].Content.Contains("Console error") && rows[^1].Color.G < .5f);
+                Check(rows[^2].Content.Contains("second line") && rows[^2].Color.G > .5f);
+                var scrollProperty = consoleView.GetType().GetProperty("ScrollOffset", consoleHidden)!;
+                var bottom = (float)scrollProperty.GetValue(consoleView)!;
+                Check(bottom > 0);
+                consoleView.GetType().GetMethod("Scroll", consoleHidden)!.Invoke(consoleView, [5f]);
+                var scrolled = (float)scrollProperty.GetValue(consoleView)!;
+                Check(scrolled < bottom);
+                Log.Print("New message while reading history");
+                consoleCanvas.Update(0);
+                Check((float)scrollProperty.GetValue(consoleView)! < bottom);
+                surfaceGraphics.BeginDraw(surfaceCamera);
+                consoleType.GetMethod("Draw")!.Invoke(console, [surfaceGraphics]);
+                surfaceGraphics.EndDraw();
+                consoleType.GetMethod("SetOpen", consoleHidden)!.Invoke(console, [false]);
+                // The close frame is blocked, but the persistent capture is released.
+                Check(!(bool)typeof(Input).GetProperty("ConsoleCapturesInput", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null)!);
+            }
+            finally { console.Dispose(); Input.Update(); }
+            Check(consoleCanvas.IsDestroyed && !Input.GameplayBlocked);
+            Console.WriteLine("PASS: Game console retains bounded colored multiline logs, scrolls independently, renders native UI and releases input on close");
             foreach (var surfaceLit in new[] { false, true })
             {
                 surfaceGraphics.BeginDraw(surfaceCamera);
@@ -1520,6 +1837,43 @@ void Render()
         }
         finally { sampleCanvas.Destroy(); }
     });
+    Run("Text filtering changes GPU sampling without changing a shared font", () =>
+    {
+        var filteringCanvas = new Canvas();
+        filteringCanvas.Resize(new Vector2(640, 240));
+        try
+        {
+            var sample = filteringCanvas.Add<Text>();
+            sample.Font = font;
+            sample.Content = "Filter AV";
+            sample.Rect.Position = new Vector2(10.35f, 10.65f);
+            sample.Rect.Size = new Vector2(300, 80);
+            Check(sample.Filter == FontFilter.Linear);
+            byte[] DrawFilter(FontFilter filter)
+            {
+                sample.Filter = filter;
+                graphics.BeginDraw(Camera.Active);
+                graphics.BeginUI(filteringCanvas.Size);
+                filteringCanvas.Draw(graphics);
+                graphics.EndUI();
+                graphics.EndDraw();
+                gl.Finish();
+                var pixels = new byte[640 * 240 * 4];
+                unsafe { fixed (byte* ptr = pixels) gl.ReadPixels(0, 0, 640, 240, PixelFormat.Rgba, PixelType.UnsignedByte, ptr); }
+                return pixels;
+            }
+            var linear = DrawFilter(FontFilter.Linear);
+            var nearest = DrawFilter(FontFilter.Nearest);
+            Check(linear.Zip(nearest).Count(pair => Math.Abs(pair.First - pair.Second) > 2) > 20);
+            Check(linear.SequenceEqual(DrawFilter(FontFilter.Linear)));
+            gl.ActiveTexture(TextureUnit.Texture0);
+            gl.BindTexture(TextureTarget.Texture2D, font.Texture.Handle);
+            Check(gl.GetTexParameterI(GLEnum.Texture2D, GLEnum.TextureMinFilter) == (int)GLEnum.Linear &&
+                gl.GetTexParameterI(GLEnum.Texture2D, GLEnum.TextureMagFilter) == (int)GLEnum.Linear);
+            Check(gl.GetError() == GLEnum.NoError);
+        }
+        finally { filteringCanvas.Destroy(); }
+    });
     Check(ReferenceEquals(font, Content.LoadFont("NotoSans-Regular", 24)));
     Check(Content.LoadFont("missing-font") == null);
     var notePanel = canvas.Add<Widget>();
@@ -1533,6 +1887,7 @@ void Render()
     noteScroll.Name = "Scroll";
     noteScroll.Body.Name = "Body";
     noteScroll.Body.Font = font;
+    noteScroll.Body.Filter = FontFilter.Nearest;
     noteScroll.Body.Content = "Записка / Note";
     var picture = notePanel.Add<ProjectShockGL.UI.Image>();
     picture.Name = "Picture";
@@ -1544,16 +1899,18 @@ void Render()
     const string uiName = "__UIRoundtripCheck";
     try
     {
-        Content.SaveUI(uiName, notePanel);
-        var asset = Content.LoadUI(uiName);
-        Content.SaveUI(uiName, asset);
-        asset = Content.LoadUI(uiName);
+        Content.SaveWidgetAsset(uiName, notePanel);
+        var asset = Content.LoadWidgetAsset(uiName);
+        Content.SaveWidgetAsset(uiName, asset);
+        asset = Content.LoadWidgetAsset(uiName);
         var copy = asset.Instantiate(canvas);
         var second = asset.Instantiate(canvas);
         Check(copy.Name == "Note" && copy.Children.Count == 3);
         Check(copy.Find<ProjectShockGL.UI.Button>("Close")!.Children.Count == 2);
         Check(copy.Find<Text>("Body")!.Content == "Записка / Note");
         Check(ReferenceEquals(copy.Find<Text>("Body")!.Font, font));
+        Check(copy.Find<Text>("Body")!.Filter == FontFilter.Nearest);
+        Check(copy.Find<ProjectShockGL.UI.Button>("Close")!.Text.Filter == FontFilter.Linear);
         Check(copy.Find<TextScrollView>("Scroll")!.Children.Count == 1);
         var restoredPicture = copy.Find<ProjectShockGL.UI.Image>("Picture")!;
         Check(restoredPicture.FillCanvas && restoredPicture.Rect.Size == canvas.Size);
@@ -1681,6 +2038,45 @@ void Render()
         }
         var origin = (Vector2)uiType.GetField("_previewOrigin", privateStatic)!.GetValue(null)!;
         var display = (Vector2)uiType.GetField("_previewDisplay", privateStatic)!.GetValue(null)!;
+        var beforeNavigation = Newtonsoft.Json.JsonConvert.SerializeObject(uiAsset);
+        var fitOrigin = origin;
+        var fitDisplay = display;
+        var zoomCursor = origin + display * .4f;
+        UIFrame(zoomCursor, false);
+        io.AddMouseWheelEvent(0, 1);
+        UIFrame(zoomCursor, false);
+        origin = (Vector2)uiType.GetField("_previewOrigin", privateStatic)!.GetValue(null)!;
+        display = (Vector2)uiType.GetField("_previewDisplay", privateStatic)!.GetValue(null)!;
+        Check(Vector2.Distance((zoomCursor - origin) / display, new Vector2(.4f)) < .001f);
+        Check(display.X > fitDisplay.X);
+        io.MouseDown[1] = true;
+        UIFrame(zoomCursor, false);
+        UIFrame(zoomCursor + new Vector2(12, 8), false);
+        var panOrigin = (Vector2)uiType.GetField("_previewOrigin", privateStatic)!.GetValue(null)!;
+        Check(Vector2.Distance(panOrigin - origin, new Vector2(12, 8)) < .01f);
+        io.MouseDown[1] = false;
+        UIFrame(zoomCursor + new Vector2(12, 8), false);
+        Check(Newtonsoft.Json.JsonConvert.SerializeObject(uiAsset) == beforeNavigation);
+        var fitButton = fitOrigin + new Vector2(10,
+            -ImGuiNET.ImGui.GetFrameHeightWithSpacing() + ImGuiNET.ImGui.GetFrameHeight() / 2);
+        UIFrame(fitButton, false);
+        UIFrame(fitButton, true);
+        UIFrame(fitButton, false);
+        origin = (Vector2)uiType.GetField("_previewOrigin", privateStatic)!.GetValue(null)!;
+        display = (Vector2)uiType.GetField("_previewDisplay", privateStatic)!.GetValue(null)!;
+        Check(Vector2.Distance(origin, fitOrigin) < .01f && Vector2.Distance(display, fitDisplay) < .01f);
+        // Keep a zoomed and panned view for the selection, movement and resize checks below.
+        UIFrame(zoomCursor, false);
+        io.AddMouseWheelEvent(0, 1);
+        UIFrame(zoomCursor, false);
+        io.MouseDown[1] = true;
+        UIFrame(zoomCursor, false);
+        UIFrame(zoomCursor + new Vector2(12, 8), false);
+        io.MouseDown[1] = false;
+        UIFrame(zoomCursor + new Vector2(12, 8), false);
+        origin = (Vector2)uiType.GetField("_previewOrigin", privateStatic)!.GetValue(null)!;
+        display = (Vector2)uiType.GetField("_previewDisplay", privateStatic)!.GetValue(null)!;
+        Console.WriteLine("PASS: UI preview zoom stays under the cursor, right-drag pans, Fit resets and navigation leaves asset data unchanged");
         var start = origin + new Vector2(300, 200) / new Vector2(800, 600) * display;
         UIFrame(start, false);
         UIFrame(start, true);
@@ -1739,6 +2135,55 @@ void Render()
         ProjectShockGLEditor.UIEditor.Redo();
         Check(CurrentUI().Root.Children.Count == 2 && CurrentUI().Root.Name == "Branch");
         Console.WriteLine("PASS: UI history restores moves, properties, creation and deletion, ignores cancelled moves and branches independently");
+        foreach (var handleName in new[] { "Anchor", "Pivot" })
+        {
+            var edited = CurrentUI().Root.Children[0];
+            uiType.GetField("_selected", privateStatic)!.SetValue(null, edited);
+            uiType.GetMethod("ResetHistory", privateStatic)!.Invoke(null, null);
+            uiType.GetField("_rebuild", privateStatic)!.SetValue(null, true);
+            ProjectShockGLEditor.UIEditor.Render(graphics);
+            UIFrame(new Vector2(-100), false);
+            var previewMap = (Dictionary<WidgetData, Widget>)uiType.GetField("PreviewWidgets", privateStatic)!.GetValue(null)!;
+            var originalMin = previewMap[edited].Rect.AbsolutePosition;
+            var oldAnchor = edited.Anchor;
+            var oldPivot = edited.Pivot;
+            var oldPosition = edited.Position;
+            var handleType = uiType.GetNestedType("RectHandle", System.Reflection.BindingFlags.NonPublic)!;
+            var handle = Enum.Parse(handleType, handleName);
+            var center = (Vector2)uiType.GetMethod("RectHandleCenter", privateStatic)!.Invoke(null, [handle])!;
+            UIFrame(center, false);
+            UIFrame(center, true);
+            UIFrame(center + new Vector2(10, 8), true);
+            UIFrame(center + new Vector2(10, 8), false);
+            Check(handleName == "Anchor" ? edited.Anchor != oldAnchor : edited.Pivot != oldPivot);
+            var finalAnchor = edited.Anchor;
+            var finalPivot = edited.Pivot;
+            var finalPosition = edited.Position;
+            ProjectShockGLEditor.UIEditor.Render(graphics);
+            Check(Vector2.Distance(previewMap[edited].Rect.AbsolutePosition, originalMin) < .01f);
+            ProjectShockGLEditor.UIEditor.Undo();
+            edited = CurrentUI().Root.Children[0];
+            Check(edited.Anchor == oldAnchor && edited.Pivot == oldPivot && edited.Position == oldPosition);
+            ProjectShockGLEditor.UIEditor.Redo();
+            edited = CurrentUI().Root.Children[0];
+            Check(edited.Anchor == finalAnchor && edited.Pivot == finalPivot && edited.Position == finalPosition);
+            uiType.GetField("_rebuild", privateStatic)!.SetValue(null, true);
+            ProjectShockGLEditor.UIEditor.Render(graphics);
+            UIFrame(new Vector2(-100), false);
+            center = (Vector2)uiType.GetMethod("RectHandleCenter", privateStatic)!.Invoke(null, [handle])!;
+            UIFrame(center, false);
+            UIFrame(center, true);
+            UIFrame(center + new Vector2(9, 7), true);
+            io.AddKeyEvent(ImGuiNET.ImGuiKey.Escape, true);
+            UIFrame(center + new Vector2(9, 7), true);
+            io.AddKeyEvent(ImGuiNET.ImGuiKey.Escape, false);
+            UIFrame(center, false);
+            Check(edited.Anchor == finalAnchor && edited.Pivot == finalPivot && edited.Position == finalPosition);
+            ProjectShockGLEditor.UIEditor.Undo();
+            edited = CurrentUI().Root.Children[0];
+            Check(edited.Anchor == oldAnchor && edited.Pivot == oldPivot && edited.Position == oldPosition);
+        }
+        Console.WriteLine("PASS: UI Anchor/Pivot mouse handles preserve world bounds, support atomic undo/redo and Escape in a zoomed and panned preview");
         foreach (var direction in new[] { new Vector2(1, 1), new Vector2(-1, -1), new Vector2(1, 0), new Vector2(0, -1) })
         {
             var resized = CurrentUI().Root.Children[0];
@@ -2036,6 +2481,30 @@ void Render()
         }
         finally { quitField.SetValue(null, oldQuit); }
         Console.WriteLine("PASS: Discard on editor exit stays acknowledged across later frames and requests application shutdown");
+        var savePath = Path.Combine(Content.Path, "UI", "__UIEditorSaveCheck.json");
+        var pathField = uiType.GetField("_path", privateStatic)!;
+        var oldPath = pathField.GetValue(null);
+        try
+        {
+            Content.SaveWidgetAsset("__UIEditorSaveCheck", CurrentUI());
+            pathField.SetValue(null, Path.GetFullPath(savePath));
+            var root = CurrentUI().Root;
+            root.Name = "Saved without a dialog";
+            uiType.GetField("_dirty", privateStatic)!.SetValue(null, true);
+            uiType.GetMethod("Save", privateStatic)!.Invoke(null, [false]);
+            Check(!ProjectShockGLEditor.UIEditor.IsDirty);
+            Check(Content.LoadWidgetAsset("__UIEditorSaveCheck").Root.Name == root.Name);
+            root.Name = "Saved twice";
+            uiType.GetMethod("Save", privateStatic)!.Invoke(null, [false]);
+            Check(Content.LoadWidgetAsset("__UIEditorSaveCheck").Root.Name == "Saved twice");
+            Check((string)pathField.GetValue(null)! == Path.GetFullPath(savePath));
+            Console.WriteLine("PASS: UI Editor Save overwrites the current file repeatedly without opening a file dialog");
+        }
+        finally
+        {
+            pathField.SetValue(null, oldPath);
+            File.Delete(savePath);
+        }
     }
     finally
     {
@@ -2044,6 +2513,71 @@ void Render()
         ProjectShockGLEditor.UIEditor.Dispose();
     }
     Console.WriteLine("PASS: UI Editor renders its preview into a texture, restores the framebuffer and draws real ImGui panels");
+    var postContext = ImGuiNET.ImGui.CreateContext();
+    var postEditor = typeof(ProjectShockGLEditor.PostProcessingEditor);
+    var postFlags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+    var postClear = Camera.Active.ClearColor;
+    var previousPostEffects = PostProcessSettings.Effects;
+    var previousPostShader = PostProcessSettings.Shader;
+    var previousPostEnabled = PostProcessSettings.Enabled;
+    var previousPostMode = PostProcessSettings.Mode;
+    try
+    {
+        var postIO = ImGuiNET.ImGui.GetIO();
+        unsafe { postIO.NativePtr->IniFilename = null; postIO.NativePtr->LogFilename = null; }
+        postIO.DisplaySize = new Vector2(900, 900);
+        postIO.DeltaTime = 1f / 60;
+        unsafe { postIO.Fonts.GetTexDataAsRGBA32(out byte* data, out int width, out int height); }
+        var document = new ProjectShockGLEditor.PostProcessDocument(Path.Combine(Content.Path, "PostProcessProfiles"));
+        document.Profile.Effects.ColorAdjustment.Enabled = true;
+        document.Profile.Effects.ColorAdjustment.ColorFilter = Color.Green;
+        postEditor.GetField("_document", postFlags)!.SetValue(null, document);
+        ProjectShockGLEditor.PostProcessingEditor.Toggle();
+        void PostFrame()
+        {
+            ImGuiNET.ImGui.NewFrame();
+            ProjectShockGLEditor.PostProcessingEditor.Draw();
+            ImGuiNET.ImGui.Render();
+        }
+        byte[] PostPixel()
+        {
+            Camera.Active.ClearColor = Color.White;
+            gl.Viewport(0, 0, 640, 240);
+            graphics.BeginDraw(Camera.Active);
+            graphics.BeginWorld();
+            graphics.EndWorld();
+            gl.Finish();
+            var pixel = new byte[4];
+            unsafe { fixed (byte* ptr = pixel) gl.ReadPixels(320, 120, 1, 1, PixelFormat.Rgba, PixelType.UnsignedByte, ptr); }
+            return pixel;
+        }
+        PostFrame();
+        Check(postEditor.GetField("_previewError", postFlags)!.GetValue(null) == null);
+        Check(PostPixel()[0] == 0 && PostPixel()[1] == 255);
+        document.Profile.Effects.ColorAdjustment.ColorFilter = Color.Red;
+        PostFrame();
+        Check(PostPixel()[0] == 255 && PostPixel()[1] == 0);
+        var activeShader = PostProcessSettings.Shader;
+        postEditor.GetField("_live", postFlags)!.SetValue(null, false);
+        PostFrame();
+        Check(PostProcessSettings.Mode == previousPostMode && PostProcessSettings.Enabled == previousPostEnabled);
+        Check(ReferenceEquals(PostProcessSettings.Shader, previousPostShader) && ReferenceEquals(PostProcessSettings.Effects, previousPostEffects));
+        postEditor.GetField("_live", postFlags)!.SetValue(null, true);
+        PostFrame();
+        Check(ReferenceEquals(PostProcessSettings.Shader, activeShader) && PostPixel()[0] == 255);
+        document.New();
+        ProjectShockGLEditor.PostProcessingEditor.RequestClose();
+        Check(!ProjectShockGLEditor.PostProcessingEditor.Open);
+        Check(ReferenceEquals(PostProcessSettings.Shader, previousPostShader) && ReferenceEquals(PostProcessSettings.Effects, previousPostEffects));
+        Check(gl.GetError() == GLEnum.NoError);
+        Console.WriteLine("PASS: Real Post Processing Editor previews edits live, reuses shaders and restores the previous state on disable and close");
+    }
+    finally
+    {
+        ProjectShockGLEditor.PostProcessingEditor.Dispose();
+        Camera.Active.ClearColor = postClear;
+        ImGuiNET.ImGui.DestroyContext(postContext);
+    }
     graphics.BeginDraw(Camera.Active);
     graphics.BeginUI(canvas.Size);
     canvas.Draw(graphics);
@@ -2274,7 +2808,7 @@ void Render()
     try
     {
         ProjectShockGLEditor.EditorLevelManager.NewLevel();
-        Camera.Active.Transform.Position = new Vector3(0, 0, 6);
+        Camera.Active.Transform.Position = new Vector3(0, 0, 5);
         Camera.Active.Transform.Rotation = Quaternion.Identity;
         Camera.Active.AspectRatio = 1280f / 800;
         Camera.Active.Orthographic = false;
@@ -2458,6 +2992,30 @@ void Render()
         Check(SlicePixel(25, 1).Take(3).All(c => c < 3) && SlicePixel(15, 1)[0] > 30);
         Check(gl.GetError() == GLEnum.NoError);
         Console.WriteLine("PASS: Nine-slice atlas renders corners, repeated edges/center, partial tiles, empty center and parent clipping");
+        image.DrawMode = ImageDrawMode.Tiled;
+        image.TileScale = 2;
+        DrawSlice();
+        foreach (var y in new[] { 0, 15, 16, 31, 32 })
+        foreach (var x in new[] { 0, 15, 16, 31, 32, 36 })
+        {
+            var pixel = SlicePixel(x, y);
+            Check(Math.Abs(pixel[0] - (30 + (2 + x % 16 / 2) * 15)) < 3 &&
+                Math.Abs(pixel[1] - (30 + (2 + y % 16 / 2) * 15)) < 3);
+        }
+        Check(SlicePixel(37, 0).Take(3).All(c => c < 3));
+        DrawSlice(clip: true);
+        Check(SlicePixel(25, 1).Take(3).All(c => c < 3));
+        image.Region = null;
+        var tiledAsset = Newtonsoft.Json.JsonConvert.DeserializeObject<UIAsset>(
+            Newtonsoft.Json.JsonConvert.SerializeObject(UIAsset.Capture(image)))!;
+        Check(tiledAsset.Root.Properties.Value<int>("DrawMode") == (int)ImageDrawMode.Tiled &&
+            tiledAsset.Root.Properties.Value<float>("TileScale") == 2);
+        image.Region = null;
+        image.Texture = sliceTexture;
+        image.TileScale = 1;
+        DrawSlice();
+        Check(Math.Abs(SlicePixel(12, 12)[0] - SlicePixel(0, 0)[0]) < 3);
+        Console.WriteLine("PASS: Tiled Image repeats atlas regions and textures, clips partial tiles and saves its mode and scale");
     }
     finally
     {
@@ -3140,6 +3698,37 @@ void Render()
         }
         Check(gl.GetError() == GLEnum.NoError);
         Console.WriteLine("PASS: Entity debug assets do not replace gameplay meshes and render over walls and the editor background grid");
+        ProjectShockGL.Environment.IsFogEnabled = true;
+        ProjectShockGL.Environment.FogNear = 0;
+        ProjectShockGL.Environment.FogFar = 1;
+        ProjectShockGL.Environment.FogColor = Color.Blue;
+        Check(billboardCommand.IgnoreFog);
+        foreach (var shader in new ShaderProgram?[] { null, Content.LoadShaderProgram("Lit", "Pulse") })
+        {
+            billboardCommand.Shader = shader;
+            billboardCommand.ShaderParameters = new ShaderParameters();
+            billboardCommand.ShaderParameters.Set("uPulseStrength", 0f);
+            graphics.BeginDraw(debugCamera);
+            billboardCommand.Execute(graphics);
+            var pixel = Pixel();
+            Check(pixel[0] > 240 && pixel[2] < 10);
+            var billboardProgram = shader?.Handle ?? unlitProgram;
+            unsafe
+            {
+                int fog;
+                gl.GetUniform(billboardProgram, gl.GetUniformLocation(billboardProgram, "uFogEnabled"), &fog);
+                Check(fog == 1);
+            }
+            graphics.DrawBillboard(obj.Transform.Position, billboardCommand.Size, Content.GetWhitePixel(), Color.Red,
+                ignoreDepth: true, shader: shader, shaderParameters: billboardCommand.ShaderParameters);
+            pixel = Pixel();
+            Check(pixel[0] < 10 && pixel[2] > 240);
+            new DebugDraw(graphics).Billboard(obj.Transform.Position, billboardCommand.Size, Content.GetWhitePixel(), Color.Red, true);
+            pixel = Pixel();
+            Check(pixel[0] > 240 && pixel[2] < 10);
+            graphics.EndDraw();
+        }
+        Console.WriteLine("PASS: Debug billboards ignore fog with default and custom shaders, restore uniforms and leave game billboards fogged");
     }
     finally
     {
