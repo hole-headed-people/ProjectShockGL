@@ -6,6 +6,7 @@ namespace ProjectShockGL.Audio;
 public sealed class AudioClip : IDisposable
 {
     private byte[] _samples;
+    
     private uint _buffer;
     private uint _monoBuffer;
     
@@ -39,8 +40,6 @@ public sealed class AudioClip : IDisposable
     internal static AudioClip ReadWave(Stream stream)
     {
         using var reader = new BinaryReader(stream, System.Text.Encoding.ASCII, leaveOpen: true);
-        
-        string Tag() => System.Text.Encoding.ASCII.GetString(reader.ReadBytes(4));
 
         if (stream.Length - stream.Position < 12 || Tag() != "RIFF")
         {
@@ -170,6 +169,11 @@ public sealed class AudioClip : IDisposable
         }
 
         return new AudioClip(converted, channels, (int)rate, 16);
+
+        string Tag()
+        {
+            return System.Text.Encoding.ASCII.GetString(reader.ReadBytes(4));
+        }
 
         uint U32(int offset)
         {

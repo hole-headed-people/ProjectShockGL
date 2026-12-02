@@ -29,15 +29,15 @@ public class Button : Interactive
     public override void Interact(Character character)
     {
         OnClick(character);
-
-        if (OnlyOnce)
-        {
-            IsInteractable = false;
-        }
     }
 
     protected virtual void OnClick(Character character)
     {
         InvokeEvent("OnClick");
+        
+        if (OnlyOnce)
+        {
+            IsInteractable = false;
+        }
     }
 }

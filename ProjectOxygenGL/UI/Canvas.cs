@@ -37,12 +37,14 @@ public class Canvas : ProjectShockGL.UI.Canvas
         if (hudType != null)
         {
             HUD = Add<HUD>(hudType);
+            HUD.Name = "HUD";
         }
     }
 
     protected virtual void OnEndPlay()
     {
         var hud = HUD;
+        
         HUD = null;
         hud?.Destroy();
     }

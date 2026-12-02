@@ -14,8 +14,6 @@ public class Game : ProjectShockGL.Core.Game
     public event Action<bool>? PausedChanged;
 
     private bool _isPaused;
-
-    private InputMode _playerBeforePausedInputMode;
     
     private Player? _player;
     private Character? _playerCharacter;
@@ -162,6 +160,7 @@ public class Game : ProjectShockGL.Core.Game
     protected virtual void OnEndPlay(){}
     protected virtual void OnCaptureState(GameState state){}
     protected virtual void OnRestoreState(GameState state){}
+    protected virtual void OnPausedChanged(bool isPaused){}
     
     protected virtual PlayerStart? GetPlayerStart()
     {
@@ -241,18 +240,8 @@ public class Game : ProjectShockGL.Core.Game
     public void SetPaused(bool isPaused)
     {
         _isPaused = isPaused;
-
-        if (_player != null)
-        {
-            if (isPaused)
-            {
-                _playerBeforePausedInputMode = _player.GetInputMode();
-            }
         
-            _player?.SetInputMode(isPaused ? InputMode.UI : _playerBeforePausedInputMode);
-        }
-        
-        Time.TimeScale = isPaused ? 0f : 1f;
+        OnPausedChanged(isPaused);
         PausedChanged?.Invoke(isPaused);
     }
 
