@@ -8,18 +8,23 @@ public enum ShaderStage { Vertex = 1, Pixel = 2 }
 
 public sealed record ShaderBuiltinSignature(IReadOnlyList<ShaderAssetParameterType> Parameters, ShaderAssetParameterType ReturnType);
 
+/// <summary>A complete, compilable example. Stage describes this example, not every possible use of the entry.</summary>
+public sealed record ShaderBuiltinExample(ShaderStage Stage, string Source, string Description);
+
 public sealed class ShaderBuiltinFunction
 {
     public string Name { get; }
     public ShaderStage Stages { get; }
     public string Description { get; }
+    public ShaderBuiltinExample Example { get; }
     public IReadOnlyList<ShaderBuiltinSignature> Signatures { get; }
     internal ShaderBuiltinOperation Operation { get; }
-    internal ShaderBuiltinFunction(string name, ShaderStage stages, string description, IReadOnlyList<ShaderBuiltinSignature> signatures)
+    internal ShaderBuiltinFunction(string name, ShaderStage stages, string description, IReadOnlyList<ShaderBuiltinSignature> signatures, ShaderBuiltinExample example)
     {
         Name = name; 
         Stages = stages; 
-        Description = description; 
+        Description = description;
+        Example = example; 
         Signatures = signatures;
         Operation = Enum.Parse<ShaderBuiltinOperation>(name);
     }
@@ -33,13 +38,15 @@ public sealed class ShaderBuiltinData
     public ShaderAssetParameterType Type { get; }
     public ShaderStage Stages { get; }
     public string Description { get; }
+    public ShaderBuiltinExample Example { get; }
     
-    internal ShaderBuiltinData(string name, T type, ShaderStage stages, string description, Func<bool, bool, string> emit)
+    internal ShaderBuiltinData(string name, T type, ShaderStage stages, string description, Func<bool, bool, string> emit, ShaderBuiltinExample example)
     {
         Name = name; 
         Type = type; 
         Stages = stages; 
-        Description = description; 
+        Description = description;
+        Example = example; 
         
         _emit = emit;
     }
@@ -76,34 +83,65 @@ public static class ShaderBuiltinCatalog
     {
         var data = new Dictionary<string, ShaderBuiltinData>(StringComparer.Ordinal);
         var functions = new Dictionary<string, ShaderBuiltinFunction>(StringComparer.Ordinal);
+        var examples = new Dictionary<string, ShaderBuiltinExample>(StringComparer.Ordinal)
+        {
+            ["UV"] = Example("Vector3(UV, 0)", "BaseColor"),
+            ["LocalPosition"] = Example("LocalPosition", "VertexPosition"),
+            ["WorldPosition"] = Example("WorldPosition * 0.1", "BaseColor"),
+            ["LocalNormal"] = Example("LocalNormal * 0.5 + Vector3(0.5)", "BaseColor"),
+            ["Normal"] = Example("Normal * 0.5 + Vector3(0.5)", "BaseColor"),
+            ["WorldNormal"] = Example("WorldNormal * 0.5 + Vector3(0.5)", "BaseColor"),
+            ["CameraPosition"] = Example("CameraPosition * 0.1", "BaseColor"),
+            ["CameraForward"] = Example("CameraForward * 0.5 + Vector3(0.5)", "BaseColor"),
+            ["CameraRight"] = Example("CameraRight * 0.5 + Vector3(0.5)", "BaseColor"),
+            ["CameraUp"] = Example("CameraUp * 0.5 + Vector3(0.5)", "BaseColor"),
+            ["ViewDirection"] = Example("ViewDirection * 0.5 + Vector3(0.5)", "BaseColor"),
+            ["Time"] = Example("Vector3(Sin(Time) * 0.5 + 0.5)"),
+            ["UnscaledTime"] = Example("Vector3(Sin(UnscaledTime) * 0.5 + 0.5)"),
+            ["ScreenSize"] = Example("Vector3(ScreenSize * 0.001, 0)", "BaseColor"),
+            ["ScreenUV"] = Example("Vector3(ScreenUV, 0)", "BaseColor"),
+            ["Sample"] = Example("Sample(MainTexture, UV)", "BaseColor", "    MainTexture: Texture"),
+            ["RGB"] = Example("RGB(Color(0.2, 0.8, 1, 0.5))"),
+            ["Sin"] = Example("Vector3(Sin(Time) * 0.5 + 0.5)"),
+            ["Cos"] = Example("Vector3(Cos(Time) * 0.5 + 0.5)"),
+            ["Normalize"] = Example("Normalize(Vector3(1, 2, 0)) * 0.5 + Vector3(0.5)", "BaseColor"),
+            ["Dot"] = Example("Vector3(Clamp(Dot(WorldNormal, Vector3(0, 1, 0)), 0, 1))", "BaseColor"),
+            ["Fresnel"] = Example("Vector3(Fresnel(WorldNormal, ViewDirection, 3))", note:
+                "Fresnel supports Vertex and Pixel, but ViewDirection makes this particular example Pixel-only."),
+            ["Lerp"] = Example("Lerp(Vector3(1, 0, 0), Vector3(0, 0, 1), 0.5)", "BaseColor"),
+            ["Clamp"] = Example("Vector3(Clamp(Sin(Time), 0, 1))"),
+            ["Vector2"] = Example("Vector3(Vector2(0.2, 0.8), 0)", "BaseColor"),
+            ["Vector3"] = Example("Vector3(0.2, 0.8, 1)", "BaseColor"),
+            ["Color"] = Example("Color(0.2, 0.8, 1, 1)", "BaseColor")
+        };
         
-        AddData("UV", T.Vector2, ShaderStage.Vertex | ShaderStage.Pixel, "Текстурные координаты поверхности.", (vertexStage, unlit) => vertexStage ? unlit ? "(uUvRect.xy + aTexCoord * uUvRect.zw)" : "aTexCoord" : "vTexCoord");
-        AddData("LocalPosition", T.Vector3, ShaderStage.Vertex | ShaderStage.Pixel, "Локальное положение: исходное в Vertex, деформированное в Pixel.", (vertexStage, unlit) => vertexStage ? "aPosition" : "saLocalPosition");
-        AddData("WorldPosition", T.Vector3, ShaderStage.Vertex | ShaderStage.Pixel, "Мировое положение: исходное в Vertex, деформированное в Pixel.", (vertexStage, unlit) => vertexStage ? "(uModel * vec4(aPosition, 1.0)).xyz" : "vWorldPos");
-        AddData("LocalNormal", T.Vector3, ShaderStage.Vertex | ShaderStage.Pixel, "Локальная нормаль; Pixel учитывает сторону грани.", (vertexStage, unlit) => vertexStage ? "saNormalize(aNormal)" : "(saNormalize(saLocalNormalValue) * (gl_FrontFacing ? 1.0 : -1.0))");
-        AddData("Normal", T.Vector3, ShaderStage.Vertex | ShaderStage.Pixel, "Псевдоним WorldNormal.", (vertexStage, unlit) => vertexStage ? "saNormalize(transpose(inverse(mat3(uModel))) * aNormal)" : "saNormal");
-        AddData("WorldNormal", T.Vector3, ShaderStage.Vertex | ShaderStage.Pixel, "Нормализованная мировая нормаль; Pixel учитывает сторону грани.", (vertexStage, unlit) => vertexStage ? "saNormalize(transpose(inverse(mat3(uModel))) * aNormal)" : "saNormal");
-        AddData("CameraPosition", T.Vector3, ShaderStage.Vertex | ShaderStage.Pixel, "Положение камеры текущего прохода.", (vertexStage, unlit) => "uCameraPos");
-        AddData("CameraForward", T.Vector3, ShaderStage.Vertex | ShaderStage.Pixel, "Направление камеры текущего прохода.", (vertexStage, unlit) => "uCameraForward");
-        AddData("CameraRight", T.Vector3, ShaderStage.Vertex | ShaderStage.Pixel, "Правая ось камеры текущего прохода.", (vertexStage, unlit) => "uCameraRight");
-        AddData("CameraUp", T.Vector3, ShaderStage.Vertex | ShaderStage.Pixel, "Верхняя ось камеры текущего прохода.", (vertexStage, unlit) => "uCameraUp");
-        AddData("ViewDirection", T.Vector3, ShaderStage.Pixel, "Нормализованное направление от поверхности к камере.", (vertexStage, unlit) => "saViewDirection");
-        AddData("Time", T.Float, ShaderStage.Vertex | ShaderStage.Pixel, "Time.ElapsedTime с учётом масштаба времени.", (vertexStage, unlit) => "uTime");
-        AddData("UnscaledTime", T.Float, ShaderStage.Vertex | ShaderStage.Pixel, "Time.UnscaledElapsedTime без масштаба времени.", (vertexStage, unlit) => "uUnscaledTime");
-        AddData("ScreenSize", T.Vector2, ShaderStage.Vertex | ShaderStage.Pixel, "Размер области рендера в пикселях.", (vertexStage, unlit) => "uScreenSize");
-        AddData("ScreenUV", T.Vector2, ShaderStage.Pixel, "UV области рендера; начало снизу слева.", (vertexStage, unlit) => "((gl_FragCoord.xy - uViewportOrigin) / max(uScreenSize, vec2(1.0)))");
-        AddFunction("Sample", ShaderStage.Pixel, "Выборка текстуры по UV.");
-        AddFunction("RGB", ShaderStage.Vertex | ShaderStage.Pixel, "RGB без альфы.");
-        AddFunction("Sin", ShaderStage.Vertex | ShaderStage.Pixel, "Синус в радианах, покомпонентно.");
-        AddFunction("Cos", ShaderStage.Vertex | ShaderStage.Pixel, "Косинус в радианах, покомпонентно.");
-        AddFunction("Normalize", ShaderStage.Vertex | ShaderStage.Pixel, "Нормализация с защитой нулевой длины.");
-        AddFunction("Dot", ShaderStage.Vertex | ShaderStage.Pixel, "Скалярное произведение.");
-        AddFunction("Fresnel", ShaderStage.Vertex | ShaderStage.Pixel, "Краевая подсветка по нормали, взгляду и степени.");
-        AddFunction("Lerp", ShaderStage.Vertex | ShaderStage.Pixel, "Линейная интерполяция без ограничения коэффициента.");
-        AddFunction("Clamp", ShaderStage.Vertex | ShaderStage.Pixel, "Ограничение нижней и верхней границами.");
-        AddFunction("Vector2", ShaderStage.Vertex | ShaderStage.Pixel, "Создание двумерного вектора.");
-        AddFunction("Vector3", ShaderStage.Vertex | ShaderStage.Pixel, "Создание трёхмерного вектора.");
-        AddFunction("Color", ShaderStage.Vertex | ShaderStage.Pixel, "Создание цвета; без явной альфы она равна 1.");
+        AddData("UV", T.Vector2, ShaderStage.Vertex | ShaderStage.Pixel, "Surface texture coordinates.", (vertexStage, unlit) => vertexStage ? unlit ? "(uUvRect.xy + aTexCoord * uUvRect.zw)" : "aTexCoord" : "vTexCoord");
+        AddData("LocalPosition", T.Vector3, ShaderStage.Vertex | ShaderStage.Pixel, "Local position: original mesh position in Vertex, deformed surface position in Pixel.", (vertexStage, unlit) => vertexStage ? "aPosition" : "saLocalPosition");
+        AddData("WorldPosition", T.Vector3, ShaderStage.Vertex | ShaderStage.Pixel, "World position: original mesh position in Vertex, deformed surface position in Pixel.", (vertexStage, unlit) => vertexStage ? "(uModel * vec4(aPosition, 1.0)).xyz" : "vWorldPos");
+        AddData("LocalNormal", T.Vector3, ShaderStage.Vertex | ShaderStage.Pixel, "Normalized local normal. Pixel flips the normal on back faces.", (vertexStage, unlit) => vertexStage ? "saNormalize(aNormal)" : "(saNormalize(saLocalNormalValue) * (gl_FrontFacing ? 1.0 : -1.0))");
+        AddData("Normal", T.Vector3, ShaderStage.Vertex | ShaderStage.Pixel, "Alias for WorldNormal.", (vertexStage, unlit) => vertexStage ? "saNormalize(transpose(inverse(mat3(uModel))) * aNormal)" : "saNormal");
+        AddData("WorldNormal", T.Vector3, ShaderStage.Vertex | ShaderStage.Pixel, "Normalized world normal. Pixel flips the normal on back faces.", (vertexStage, unlit) => vertexStage ? "saNormalize(transpose(inverse(mat3(uModel))) * aNormal)" : "saNormal");
+        AddData("CameraPosition", T.Vector3, ShaderStage.Vertex | ShaderStage.Pixel, "Camera position for the current render pass, including camera captures.", (vertexStage, unlit) => "uCameraPos");
+        AddData("CameraForward", T.Vector3, ShaderStage.Vertex | ShaderStage.Pixel, "Camera forward direction for the current render pass.", (vertexStage, unlit) => "uCameraForward");
+        AddData("CameraRight", T.Vector3, ShaderStage.Vertex | ShaderStage.Pixel, "Camera right axis for the current render pass.", (vertexStage, unlit) => "uCameraRight");
+        AddData("CameraUp", T.Vector3, ShaderStage.Vertex | ShaderStage.Pixel, "Camera up axis for the current render pass.", (vertexStage, unlit) => "uCameraUp");
+        AddData("ViewDirection", T.Vector3, ShaderStage.Pixel, "Normalized direction from the surface to the camera.", (vertexStage, unlit) => "saViewDirection");
+        AddData("Time", T.Float, ShaderStage.Vertex | ShaderStage.Pixel, "Time.ElapsedTime in seconds, affected by the time scale.", (vertexStage, unlit) => "uTime");
+        AddData("UnscaledTime", T.Float, ShaderStage.Vertex | ShaderStage.Pixel, "Time.UnscaledElapsedTime in seconds, unaffected by the time scale.", (vertexStage, unlit) => "uUnscaledTime");
+        AddData("ScreenSize", T.Vector2, ShaderStage.Vertex | ShaderStage.Pixel, "Render viewport size in pixels; respects captures and resolution scale.", (vertexStage, unlit) => "uScreenSize");
+        AddData("ScreenUV", T.Vector2, ShaderStage.Pixel, "Pixel coordinates normalized to the render viewport; origin at bottom left.", (vertexStage, unlit) => "((gl_FragCoord.xy - uViewportOrigin) / max(uScreenSize, vec2(1.0)))");
+        AddFunction("Sample", ShaderStage.Pixel, "Sample a texture at the supplied UV coordinates; returns RGBA.");
+        AddFunction("RGB", ShaderStage.Vertex | ShaderStage.Pixel, "Extract the RGB components of a Color as Vector3, discarding alpha.");
+        AddFunction("Sin", ShaderStage.Vertex | ShaderStage.Pixel, "Sine in radians, evaluated component by component for vectors.");
+        AddFunction("Cos", ShaderStage.Vertex | ShaderStage.Pixel, "Cosine in radians, evaluated component by component for vectors.");
+        AddFunction("Normalize", ShaderStage.Vertex | ShaderStage.Pixel, "Normalize a vector, protecting against division by zero for a zero-length vector.");
+        AddFunction("Dot", ShaderStage.Vertex | ShaderStage.Pixel, "Dot product of two vectors of the same dimension.");
+        AddFunction("Fresnel", ShaderStage.Vertex | ShaderStage.Pixel, "Edge factor from a normal, view direction and exponent. Stronger at grazing angles.");
+        AddFunction("Lerp", ShaderStage.Vertex | ShaderStage.Pixel, "Linear interpolation between two values. The interpolation factor is not clamped.");
+        AddFunction("Clamp", ShaderStage.Vertex | ShaderStage.Pixel, "Clamp a value between lower and upper bounds.");
+        AddFunction("Vector2", ShaderStage.Vertex | ShaderStage.Pixel, "Construct Vector2 from one scalar repeated twice, or two scalar components.");
+        AddFunction("Vector3", ShaderStage.Vertex | ShaderStage.Pixel, "Construct Vector3 from one scalar, three scalars, or Vector2 and a scalar.");
+        AddFunction("Color", ShaderStage.Vertex | ShaderStage.Pixel, "Construct RGBA Color. A single scalar fills RGB; omitted alpha is 1.");
         
         Data = new ReadOnlyDictionary<string, ShaderBuiltinData>(data);
         Functions = new ReadOnlyDictionary<string, ShaderBuiltinFunction>(functions);
@@ -112,7 +150,7 @@ public static class ShaderBuiltinCatalog
 
         void AddData(string name, T type, ShaderStage stages, string description, Func<bool, bool, string> emit)
         {
-            data.Add(name, new(name, type, stages, description, emit));
+            data.Add(name, new(name, type, stages, description, emit, examples[name]));
         }
 
         void AddFunction(string name, ShaderStage stages, string description)
@@ -126,7 +164,7 @@ public static class ShaderBuiltinCatalog
                 Expand(new T[count], 0);
             }
             
-            functions.Add(name, new(name, stages, description, signatures.AsReadOnly()));
+            functions.Add(name, new(name, stages, description, signatures.AsReadOnly(), examples[name]));
             
             return;
 
@@ -151,6 +189,20 @@ public static class ShaderBuiltinCatalog
         }
     }
 
+    private static ShaderBuiltinExample Example(string expression, string output = "Emission", string parameters = "", string note = "")
+    {
+        var source = "Surface = Unlit\nFog = Off\n";
+
+        if (parameters.Length > 0)
+        {
+            source += "\nParameters\n" + parameters + "\n";
+        }
+        
+        source += "\nOutputs\n    " + output + " = " + expression;
+        
+        return new(output == "VertexPosition" ? ShaderStage.Vertex : ShaderStage.Pixel, source, note);
+    }
+    
     private static bool Scalar(T type)
     {
         return type is T.Int or T.Float;

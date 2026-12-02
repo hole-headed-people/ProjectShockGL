@@ -239,6 +239,27 @@ var editedFunctions = ShaderAsset.Parse(functionSource);
 editedFunctions.Functions["Double"] = "Double(value: Float): Float\n{\n return Missing\n}";
 try { editedFunctions.Validate(); throw new Exception("Stale function body reused"); }
 catch (ShaderAssetException error) { Check(error.Location.Line == 3 && error.Location.Column == 9); }
+// Every reference referenceAsset is standalone ShaderAsset source, with an accurate stage label.
+foreach (var entry in ShaderBuiltinCatalog.Data.Values)
+{
+    Check(entry.Example.Stage is ShaderStage.Vertex or ShaderStage.Pixel);
+    Check(entry.Stages.HasFlag(entry.Example.Stage));
+    var referenceAsset = ShaderAsset.Parse(entry.Example.Source, entry.Name + ".reference.shader");
+    Check(referenceAsset.ParseExpressions().Count > 0);
+    Check(entry.Example.Source.Contains(entry.Name, StringComparison.Ordinal));
+    Check((entry.Example.Stage == ShaderStage.Vertex) == referenceAsset.Outputs.ContainsKey(ShaderAssetOutput.VertexPosition));
+}
+foreach (var entry in ShaderBuiltinCatalog.Functions.Values)
+{
+    Check(entry.Example.Stage is ShaderStage.Vertex or ShaderStage.Pixel);
+    Check(entry.Stages.HasFlag(entry.Example.Stage));
+    var referenceAsset = ShaderAsset.Parse(entry.Example.Source, entry.Name + ".reference.shader");
+    Check(referenceAsset.ParseExpressions().Count > 0);
+    Check(entry.Example.Source.Contains(entry.Name + "(", StringComparison.Ordinal));
+    Check((entry.Example.Stage == ShaderStage.Vertex) == referenceAsset.Outputs.ContainsKey(ShaderAssetOutput.VertexPosition));
+}
+Check(ShaderBuiltinCatalog.Functions["Fresnel"].Example.Stage == ShaderStage.Pixel);
+Check(!string.IsNullOrWhiteSpace(ShaderBuiltinCatalog.Functions["Fresnel"].Example.Description));
 // Catalog metadata and every concrete overload must remain usable by the expression parser.
 Check(ShaderBuiltinCatalog.Data.Count == 15);
 Check(ShaderBuiltinCatalog.Functions.Count == 12);

@@ -65,6 +65,13 @@ try
  }
  void Pixel(float[] actual,params float[] expected)
  { for(int i=0;i<expected.Length;i++)Check(MathF.Abs(actual[i]-expected[i])<.002f,$"Pixel {i}: {actual[i]} != {expected[i]}"); }
+ // Reference examples are compiled by the same generator and OpenGL driver as authored shaders.
+ foreach (var example in ShaderBuiltinCatalog.Functions.Values.Select(entry => entry.Example)
+     .Concat(ShaderBuiltinCatalog.Data.Values.Select(entry => entry.Example)))
+ {
+  var referenceSource = Generate(example.Source);
+  Compile(referenceSource.VertexSource, referenceSource.FragmentSource);
+ }
  // Typed user functions are actual GLSL functions, with locals, forward calls and per-pass data.
  foreach (var functionSurface in new[] { ShaderSurface.Lit, ShaderSurface.Unlit })
  {

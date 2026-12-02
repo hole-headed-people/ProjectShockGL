@@ -1227,6 +1227,27 @@ void Render()
             Check(neutralPixels[0]<40 && neutralPixels[1]<40 && neutralPixels[2]<40);
             Check(ProjectShockGL.Environment.SkyColorEnabled && ProjectShockGL.Environment.SkyColor.Equals(Color.White));
             Check(ProjectShockGL.Environment.DynamicAmbientColorEnabled && ProjectShockGL.Environment.DynamicAmbientColor.Equals(Color.White));
+            // Reference is catalog-backed, searchable, read-only and scoped to the Shader Editor.
+            var referenceType=type.Assembly.GetType("ProjectShockGLEditor.ShaderReference")!;
+            var findFunctions=referenceType.GetMethod("FindFunctions",flags)!;
+            var findData=referenceType.GetMethod("FindData",flags)!;
+            Check(((Array)findFunctions.Invoke(null,new object[]{"fReSnEl"})!).Length==1);
+            Check(((Array)findData.Invoke(null,new object[]{" Screen "})!).Length==2);
+            Check(((Array)findData.Invoke(null,new object[]{"Texture-no-match"})!).Length==0);
+            Check(((Array)findFunctions.Invoke(null,new object[]{"Texture-no-match"})!).Length==0);
+            Check(((Array)findFunctions.Invoke(null,new object[]{""})!).Length==ProjectShockGL.Core.ShaderBuiltinCatalog.Functions.Count);
+            Check(((Array)findData.Invoke(null,new object[]{""})!).Length==ProjectShockGL.Core.ShaderBuiltinCatalog.Data.Count);
+            var referenceFlag=type.GetField("_showReference",flags)!;
+            var beforeReference=document.Text;
+            var beforeReferenceDirty=document.IsDirty;
+            referenceFlag.SetValue(null,true);
+            referenceType.GetField("_search",flags)!.SetValue(null,"Fresnel");
+            Frame();Frame();
+            Check(ImGuiNET.ImGui.GetDrawData().TotalVtxCount>0);
+            Check(document.Text==beforeReference && document.IsDirty==beforeReferenceDirty);
+            Check(ReferenceEquals(shaderEditorProgram,type.GetField("_program",flags)!.GetValue(null)));
+            referenceType.GetField("_search",flags)!.SetValue(null,"Texture-no-match");Frame();
+            referenceFlag.SetValue(null,false);Frame();
             var beforeTyping=document.Text;
             io.AddMousePosEvent(120,100);Frame();
             io.AddMouseButtonEvent(0,true);Frame();io.AddMouseButtonEvent(0,false);Frame();
@@ -1265,6 +1286,33 @@ void Render()
                 var component=(ProjectShockGL.Core.MeshComponent)type.GetField("_mesh",flags)!.GetValue(null)!;
                 component.Mesh=mesh;Frame();
             }
+            // Closed preview meshes must occlude themselves, independently of triangle submission order.
+            document.Text="Surface = Unlit\nFog = Off\nOutputs\n BaseColor = LocalNormal * 0.5 + Vector3(0.5)";
+            Check(Compile());
+            lastProgram=(ShaderProgram)type.GetField("_program",flags)!.GetValue(null)!;
+            var previewComponent=(ProjectShockGL.Core.MeshComponent)type.GetField("_mesh",flags)!.GetValue(null)!;
+            Check(previewComponent.SurfaceMode==SurfaceMode.Opaque);
+            for(var previewShape=0;previewShape<2;previewShape++)
+            {
+                var originalMesh=(Mesh)type.GetMethod("PreviewMesh",flags)!.Invoke(null,new object[]{previewShape})!;
+                var meshFlags=System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance;
+                var vertices=(float[])typeof(Mesh).GetField("_vertices",meshFlags)!.GetValue(originalMesh)!;
+                var indices=(uint[])typeof(Mesh).GetField("_indices",meshFlags)!.GetValue(originalMesh)!;
+                var reversed=new uint[indices.Length];
+                for(var i=0;i<indices.Length;i+=3)
+                    Array.Copy(indices,indices.Length-i-3,reversed,i,3);
+                using var reversedMesh=new Mesh(gl,vertices,reversed);
+                type.GetField("_shape",flags)!.SetValue(null,previewShape);
+                previewComponent.Mesh=originalMesh;Frame();
+                var forwardPixels=PreviewPixels();
+                previewComponent.Mesh=reversedMesh;Frame();
+                var reversePixels=PreviewPixels();
+                Check(forwardPixels.Zip(reversePixels).Count(pair=>Math.Abs(pair.First-pair.Second)>2)<32);
+                // The center must be covered by the mesh, rather than passing due to an empty viewport.
+                var center=(target.Height/2*target.Width+target.Width/2)*4;
+                Check(forwardPixels[center]+forwardPixels[center+1]+forwardPixels[center+2]>70);
+                previewComponent.Mesh=originalMesh;
+            }
             Check(editorMeshes.Count==3);
             Check(ReferenceEquals(active,Camera.Active));
             Check(ProjectShockGL.Environment.Capture().FogColor.Equals(environment.FogColor));
@@ -1274,6 +1322,7 @@ void Render()
             document.DiscardChanges();
             type.GetMethod("Close",flags)!.Invoke(null,null);
             Check(!ProjectShockGLEditor.ShaderEditor.Open && lastProgram.Handle==0 && target.IsDisposed);
+            Check(!(bool)referenceFlag.GetValue(null)!);
             Console.WriteLine("PASS: Shader Editor draws numbered source, compiles owned previews, retains pixels/shaderEditorProgram on errors, changes models, guards close and frees GPU resources");
         }
         finally

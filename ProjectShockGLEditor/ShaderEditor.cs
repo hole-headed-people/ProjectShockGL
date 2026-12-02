@@ -31,10 +31,12 @@ public static unsafe class ShaderEditor
     private static bool _isNeedsCompile = true;
     
     private static int _shape;
+    private static int _surfaceMode;
     private static int _cursorLine;
     private static int _lastCursor = -1;
     private static int? _scrollToLine;
 
+    private static bool _showReference;
     private static bool _sceneEnvironment;
     private static float _yaw = .4f;
     private static float _pitch = -.15f;
@@ -109,6 +111,7 @@ public static unsafe class ShaderEditor
     private static void Close()
     {
         Open = false;
+        _showReference = false;
         ReleasePreview();
     }
 
@@ -170,7 +173,7 @@ public static unsafe class ShaderEditor
         _mesh = owner.AddComponent<MeshComponent>();
         _mesh.BackfaceCulling = false;
         _mesh.Texture = Content.GetWhitePixel();
-        _mesh.SurfaceMode = SurfaceMode.Transparent;
+        _mesh.SurfaceMode = (SurfaceMode)_surfaceMode;
         _mesh.Mesh = PreviewMesh(_shape);
         
         _world.Update(0, simulate: false);
@@ -362,6 +365,9 @@ public static unsafe class ShaderEditor
             
             ImGui.SameLine();
             
+            if (ImGui.Button("Reference")) _showReference = !_showReference;
+            ImGui.SameLine();
+
             ImGui.TextUnformatted(_compiledText == Document.Text
                 ? "Compiled"
                 : "Source changed — Compile to update preview");
@@ -414,6 +420,7 @@ public static unsafe class ShaderEditor
         }
 
         ImGui.End();
+        if (Open) ShaderReference.Draw(ref _showReference);
         DrawUnsaved();
     }
 
@@ -526,6 +533,11 @@ public static unsafe class ShaderEditor
             _mesh.Mesh = PreviewMesh(_shape);
         }
         
+        if (ImGui.Combo("Surface Mode", ref _surfaceMode, "Opaque\0Cutout\0Transparent\0") && _mesh != null)
+        {
+            _mesh.SurfaceMode = (SurfaceMode)_surfaceMode;
+        }
+
         ImGui.TextUnformatted("Right drag: orbit / Wheel: zoom");
         ImGui.Checkbox("Use scene environment", ref _sceneEnvironment);
         
