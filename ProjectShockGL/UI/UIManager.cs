@@ -8,6 +8,7 @@ public sealed class UIManager
     public Canvas Canvas { get; private set; } = null!;
     public Pointer Pointer { get; private set; } = null!;
 
+    private GameConsole? _console;
     private bool _isInitialized;
     private bool _isDestroyed;
 
@@ -32,6 +33,7 @@ public sealed class UIManager
         
         Pointer = new Pointer(Canvas);
         Canvas.Initialize();
+        if (!Application.IsEditor) _console = new GameConsole();
     }
 
     private static Canvas CreateCanvas()
@@ -61,6 +63,12 @@ public sealed class UIManager
         return (Canvas)Activator.CreateInstance(type)!;
     }
 
+    internal void HandleConsoleInput()
+    {
+        _console?.HandleInput();
+        if (_console?.IsOpen == true) Pointer.Reset();
+    }
+
     public void Update(float deltaSeconds)
     {
         if (_isDestroyed)
@@ -69,10 +77,17 @@ public sealed class UIManager
         }
         
         Canvas.Update(deltaSeconds);
-        Pointer.Update();
+        if (_console?.IsOpen != true) Pointer.Update();
+        _console?.Update(deltaSeconds);
     }
 
     public void Draw(Graphics graphics)
+    {
+        DrawCanvas(graphics);
+        _console?.Draw(graphics);
+    }
+
+    private void DrawCanvas(Graphics graphics)
     {
         if (Canvas.IsDestroyed || !Canvas.Visible || Canvas.Size.X <= 0 || Canvas.Size.Y <= 0)
         {
@@ -111,7 +126,8 @@ public sealed class UIManager
         }
         finally
         {
-            Canvas.Destroy();
+            try { _console?.Dispose(); }
+            finally { Canvas.Destroy(); }
         }
     }
 }

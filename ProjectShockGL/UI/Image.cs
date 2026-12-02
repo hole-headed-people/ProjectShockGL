@@ -3,13 +3,14 @@ using ProjectShockGL.Rendering;
 
 namespace ProjectShockGL.UI;
 
-public enum ImageDrawMode { Simple, Sliced }
+public enum ImageDrawMode { Simple, Sliced, Tiled }
 public enum ImageSliceMode { Stretch, Tile }
 
 public class Image : Widget
 {
     private Vector4 _border;
     private float _borderScale = 1;
+    private float _tileScale = 1;
 
     public Color Color { get; set; } = Color.White;
     
@@ -51,6 +52,20 @@ public class Image : Widget
         }
     }
 
+    public float TileScale
+    {
+        get => _tileScale;
+        set
+        {
+            if (!float.IsFinite(value) || value <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(value));
+            }
+
+            _tileScale = value;
+        }
+    }
+
     protected override void OnDraw(Graphics graphics)
     {
         base.OnDraw(graphics);
@@ -58,11 +73,14 @@ public class Image : Widget
         var texture = Region?.Texture ?? Texture;
         var uv = Region?.UvRect ?? new Vector4(0, 0, 1, 1);
         
-        if (DrawMode == ImageDrawMode.Sliced && texture != null)
+        if ((DrawMode == ImageDrawMode.Sliced || DrawMode == ImageDrawMode.Tiled) && texture != null)
         {
             var sourceSize = new Vector2(texture.Width * uv.Z, texture.Height * uv.W);
             
-            foreach (var part in GetSlices(Rect.Size, sourceSize, uv))
+            var parts = DrawMode == ImageDrawMode.Tiled
+                ? GetTiles(Rect.Size, sourceSize, uv)
+                : GetSlices(Rect.Size, sourceSize, uv);
+            foreach (var part in parts)
             {
                 graphics.DrawUIRegion(Rect.AbsolutePosition + part.Position, part.Size, texture, part.Uv, Color);
             }
@@ -161,6 +179,37 @@ public class Image : Widget
                         yield return (new Vector2(x[column], y[row]) + offset, partSize, partUv);
                     }
                 }
+            }
+        }
+    }
+
+    internal IEnumerable<(Vector2 Position, Vector2 Size, Vector4 Uv)> GetTiles(Vector2 size, Vector2 source, Vector4 uv)
+    {
+        if (size.X <= 0 || size.Y <= 0 || source.X <= 0 || source.Y <= 0)
+        {
+            yield break;
+        }
+
+        var stepX = (double)source.X * TileScale;
+        var stepY = (double)source.Y * TileScale;
+        if (Math.Ceiling(size.X / stepX) * Math.Ceiling(size.Y / stepY) > 16384)
+        {
+            stepX = size.X;
+            stepY = size.Y;
+        }
+
+        var columns = (int)Math.Ceiling(size.X / stepX);
+        var rows = (int)Math.Ceiling(size.Y / stepY);
+        for (var y = 0; y < rows; y++)
+        {
+            for (var x = 0; x < columns; x++)
+            {
+                var position = new Vector2((float)(x * stepX), (float)(y * stepY));
+                var partSize = new Vector2((float)Math.Min(stepX, size.X - position.X),
+                    (float)Math.Min(stepY, size.Y - position.Y));
+                var partUv = new Vector4(uv.X, uv.Y, (float)(uv.Z * partSize.X / stepX),
+                    (float)(uv.W * partSize.Y / stepY));
+                yield return (position, partSize, partUv);
             }
         }
     }

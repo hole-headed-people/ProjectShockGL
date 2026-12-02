@@ -142,8 +142,8 @@ public sealed class WidgetData
     }
     private static string[] PropertyNames(Type type) => type switch
     {
-        var t when typeof(Image).IsAssignableFrom(t) => ["Color", "DrawMode", "Border", "BorderScale", "FillCenter", "EdgeMode", "CenterMode"],
-        var t when typeof(Text).IsAssignableFrom(t) => ["Content", "Color", "WordWrap", "ClipToRect", "HorizontalAlignment", "VerticalAlignment"],
+        var t when typeof(Image).IsAssignableFrom(t) => ["Color", "DrawMode", "TileScale", "Border", "BorderScale", "FillCenter", "EdgeMode", "CenterMode"],
+        var t when typeof(Text).IsAssignableFrom(t) => ["Content", "Color", "Filter", "WordWrap", "ClipToRect", "HorizontalAlignment", "VerticalAlignment"],
         var t when typeof(Button).IsAssignableFrom(t) => ["NormalColor", "HoverColor", "PressedColor", "DisabledColor"],
         var t when typeof(TextScrollView).IsAssignableFrom(t) => ["WheelStep"],
         _ => []

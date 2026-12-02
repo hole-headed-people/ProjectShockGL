@@ -44,7 +44,7 @@ public sealed class Pointer
 
         foreach (var button in Buttons)
         {
-            if (Input.IsMouseButton(button)) _polledButtons.Add(button);
+            if (Input.RawMouseButton(button)) _polledButtons.Add(button);
         }
 
         var size = Application.WindowSize;

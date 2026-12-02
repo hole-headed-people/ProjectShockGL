@@ -97,6 +97,7 @@ public class Game
 
     protected virtual void Update(float deltaSeconds)
     {
+        if (!Application.IsEditor) UIManager.HandleConsoleInput();
         var gameDeltaSeconds = deltaSeconds * Time.TimeScale;
         
         World.Update(gameDeltaSeconds, !Application.IsEditor, deltaSeconds);

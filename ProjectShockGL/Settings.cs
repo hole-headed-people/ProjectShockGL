@@ -8,14 +8,19 @@ public static class Settings
 {
     private static IniData _defaults = new();
     private static IniData _overrides = new();
+    private static IniData _launchOverrides = new();
     
     private static string _defaultPath = "";
     private static string _editorPath = "";
 
     internal static bool IsEditor { get; private set; }
 
-    public static void Initialize(bool isEditor = false)
+    public static void Initialize(bool isEditor = false) =>
+        Initialize(System.Environment.GetCommandLineArgs()[1..], isEditor);
+
+    public static void Initialize(IReadOnlyList<string> arguments, bool isEditor = false)
     {
+        ArgumentNullException.ThrowIfNull(arguments);
         var parser = new FileIniDataParser();
         
         var editorPath = Path.Combine(AppContext.BaseDirectory, "EditorSettings.ini");
@@ -38,6 +43,22 @@ public static class Settings
             
             var defaults = File.Exists(defaultPath) ? parser.ReadFile(defaultPath) : new IniData();
             
+            var launchOverrides = new IniData();
+            if (!isEditor)
+            {
+                var launch = GameLaunchArguments.Parse(arguments);
+                if (launch.Level != null)
+                {
+                    launchOverrides.Sections.AddSection("Game");
+                    launchOverrides["Game"]["StartupLevel"] = launch.Level;
+                }
+                if (launch.ContentDirectory != null)
+                {
+                    launchOverrides.Sections.AddSection("Content");
+                    launchOverrides["Content"]["CustomPath"] = launch.ContentDirectory;
+                }
+            }
+            _launchOverrides = launchOverrides;
             _defaults = defaults;
             _overrides = overrides;
             
@@ -59,7 +80,7 @@ public static class Settings
 
     private static string Read(string section, string key, string defaultValue)
     {
-        return _overrides[section]?[key] ?? _defaults[section]?[key] ?? defaultValue;
+        return _launchOverrides[section]?[key] ?? _overrides[section]?[key] ?? _defaults[section]?[key] ?? defaultValue;
     }
 
     public static float GetFloat(string section, string key, float defaultValue)
@@ -90,7 +111,7 @@ public static class Settings
 
     public static string GetPath(string section, string key, string defaultValue)
     {
-        var overridden = _overrides[section]?[key];
+        var overridden = _launchOverrides[section]?[key] ?? _overrides[section]?[key];
         var value = overridden ?? _defaults[section]?[key] ?? defaultValue;
 
         if (string.IsNullOrWhiteSpace(value))
@@ -107,7 +128,7 @@ public static class Settings
     {
         var result = new Dictionary<string, string>(StringComparer.Ordinal);
         
-        foreach (var data in new[] { _defaults, _overrides })
+        foreach (var data in new[] { _defaults, _overrides, _launchOverrides })
         {
             var keys = data[section];
 

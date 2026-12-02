@@ -3,7 +3,10 @@ namespace ProjectShockGL;
 public static class Log
 {
     private static readonly object Sync = new();
+    private static readonly Queue<LogEntry> History = new();
+    
     private static string? _path;
+    private static long _sequence;
 
     internal static void Initialize(string applicationName, bool isEditor)
     {
@@ -67,7 +70,16 @@ public static class Log
     {
         lock (Sync)
         {
-            var line = $"[{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss.fff zzz}] [{level}] {message}";
+            var timestamp = DateTimeOffset.Now;
+            
+            History.Enqueue(new LogEntry(++_sequence, timestamp, level, message ?? ""));
+            
+            while (History.Count > 1000)
+            {
+                History.Dequeue();
+            }
+            
+            var line = $"[{timestamp:yyyy-MM-dd HH:mm:ss.fff zzz}] [{level}] {message}";
             
             WriteConsole(level == "Error" ? Console.Error : Console.Out, line);
 
@@ -95,4 +107,21 @@ public static class Log
         }
         catch (IOException) { }
     }
+    
+    internal static LogEntry[]? ReadHistory(ref long version)
+    {
+        lock (Sync)
+        {
+            if (version == _sequence)
+            {
+                return null;
+            }
+            
+            version = _sequence;
+            
+            return History.ToArray();
+        }
+    }
 }
+
+internal sealed record LogEntry(long Sequence, DateTimeOffset Timestamp, string Level, string Message);

@@ -401,6 +401,7 @@ public static class LevelManager
         return Convert.ChangeType(value, type, CultureInfo.InvariantCulture);
     }
 
+    [ConsoleCommand("LoadLevel")]
     [UI.UIAction("Level/Load")]
     public static void Load(string name)
     {

@@ -8,6 +8,7 @@ public static class Input
     private static bool _isInitialized;
     private static IInputContext _context = null!;
 
+    internal static readonly List<(Key? Key, char Character)> ConsoleInput = [];
     private static Vector2 _mouseLastPosition;
     
     private static HashSet<Key> CurrentKeys { get; } = [];
@@ -16,7 +17,17 @@ public static class Input
     private static HashSet<Key> PreviousKeys { get; } = [];
     private static HashSet<MouseButton> PreviousMouseButtons { get; } = [];
     
-    public static Vector2 MouseDeltaPosition { get; private set; }
+    private static Vector2 _mouseDeltaPosition;
+    
+    public static Vector2 MouseDeltaPosition
+    {
+        get => GameplayBlocked ? Vector2.Zero : _mouseDeltaPosition;
+        private set => _mouseDeltaPosition = value;
+    }
+    public static bool GameplayBlocked => ConsoleCapturesInput || SuppressGameplayThisFrame;
+    internal static bool ConsoleCapturesInput { get; set; }
+    internal static bool SuppressGameplayThisFrame { get; set; }
+    internal static bool ConsoleTogglePressed => _isInitialized && CurrentKeys.Contains(Key.GraveAccent) && !PreviousKeys.Contains(Key.GraveAccent);
     internal static float MouseScrollY { get; private set; }
     public static bool HasMouse => _isInitialized && _context.Mice.Count > 0;
 
@@ -71,12 +82,14 @@ public static class Input
 
     private static void OnKeyboardConnected(IKeyboard keyboard)
     {
+        keyboard.KeyChar += KeyboardOnKeyChar;
         keyboard.KeyDown += KeyboardOnKeyDown;
         keyboard.KeyUp += KeyboardOnKeyUp;
     }
 
     private static void OnKeyboardDisconnected(IKeyboard keyboard)
     {
+        keyboard.KeyChar -= KeyboardOnKeyChar;
         keyboard.KeyDown -= KeyboardOnKeyDown;
         keyboard.KeyUp -= KeyboardOnKeyUp;
     }
@@ -100,8 +113,14 @@ public static class Input
     private static void KeyboardOnKeyDown(IKeyboard keyboard, Key key, int scancode)
     {
         CurrentKeys.Add(key);
+        if (ConsoleCapturesInput && key != Key.GraveAccent) ConsoleInput.Add((key, '\0'));
     }
     
+    private static void KeyboardOnKeyChar(IKeyboard keyboard, char character)
+    {
+        if (ConsoleCapturesInput && !CurrentKeys.Contains(Key.GraveAccent)) ConsoleInput.Add((null, character));
+    }
+
     private static void KeyboardOnKeyUp(IKeyboard keyboard, Key key, int scancode)
     {
         CurrentKeys.Remove(key);
@@ -119,7 +138,7 @@ public static class Input
     
     private static void MouseOnMouseMove(IMouse mouse, Vector2 position)
     {
-        MouseDeltaPosition += position - _mouseLastPosition;
+        _mouseDeltaPosition += position - _mouseLastPosition;
         _mouseLastPosition = position;
     }
 
@@ -130,6 +149,8 @@ public static class Input
 
     public static void Update()
     {
+        SuppressGameplayThisFrame = false;
+        ConsoleInput.Clear();
         PreviousKeys.Clear();
         PreviousMouseButtons.Clear();
         
@@ -142,7 +163,7 @@ public static class Input
     
     public static bool IsKeyDown(Key key)
     {
-        if (!_isInitialized)
+        if (!_isInitialized || GameplayBlocked)
         {
             return false;
         }
@@ -152,7 +173,7 @@ public static class Input
 
     public static bool IsKeyUp(Key key)
     {
-        if (!_isInitialized)
+        if (!_isInitialized || GameplayBlocked)
         {
             return false;
         }
@@ -162,12 +183,12 @@ public static class Input
 
     public static bool IsKey(Key key)
     {
-        return _isInitialized && CurrentKeys.Contains(key);
+        return !GameplayBlocked && _isInitialized && CurrentKeys.Contains(key);
     }
     
     public static bool IsMouseButtonDown(MouseButton button)
     {
-        if (!_isInitialized)
+        if (!_isInitialized || GameplayBlocked)
         {
             return false;
         }
@@ -178,7 +199,7 @@ public static class Input
     
     public static bool IsMouseButtonUp(MouseButton button)
     {
-        if (!_isInitialized)
+        if (!_isInitialized || GameplayBlocked)
         {
             return false;
         }
@@ -188,7 +209,7 @@ public static class Input
 
     public static bool IsMouseButton(MouseButton button)
     {
-        return _isInitialized && CurrentMouseButtons.Contains(button);
+        return !GameplayBlocked && _isInitialized && CurrentMouseButtons.Contains(button);
     }
 
     public static Vector2 GetMousePosition()
@@ -203,6 +224,11 @@ public static class Input
 
     public static void SetCursorMode(CursorMode mode)
     {
+        if (ConsoleCapturesInput)
+        {
+            mode = CursorMode.Normal;
+        }
+        
         if (_isInitialized && _context.Mice.Count > 0)
         {
             var mouse = _context.Mice[0];
@@ -224,5 +250,10 @@ public static class Input
     public static CursorMode GetCursorMode()
     {
         return HasMouse ? _context.Mice[0].Cursor.CursorMode : CursorMode.Normal;
+    }
+    
+    internal static bool RawMouseButton(MouseButton button)
+    {
+        return _isInitialized && CurrentMouseButtons.Contains(button);
     }
 }

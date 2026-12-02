@@ -106,6 +106,7 @@ public static class UIActionCatalog
     public static void RegisterAssembly(Assembly assembly)
     {
         ArgumentNullException.ThrowIfNull(assembly);
+        
         if (assembly.IsDynamic)
         {
             throw new ArgumentException("UI actions require a non-dynamic assembly.", nameof(assembly));
