@@ -72,6 +72,43 @@ try
   var referenceSource = Generate(example.Source);
   Compile(referenceSource.VertexSource, referenceSource.FragmentSource);
  }
+ // Members of parameters, locals, built-in/user call results and parenthesized expressions.
+ foreach (var memberSurface in new[] { ShaderSurface.Lit, ShaderSurface.Unlit })
+ {
+  var memberSource=Generate($$"""
+Surface = {{memberSurface}}
+Fog = Off
+Parameters
+ Tint: Color = Color(.2,.3,.4,.5)
+Functions
+ GetTint(): Color
+ {
+     return Tint
+ }
+ Read(): Vector3
+ {
+     red: Float = GetTint().r
+     return Vector3(red, (RGB(Tint) * 2).y, Tint.b)
+ }
+ Move(): Vector3
+ {
+     coordinate: Float = LocalPosition.x
+     return Vector3(coordinate, LocalPosition.y, LocalPosition.z)
+ }
+Outputs
+ BaseColor = Vector3(0)
+ Emission = Read()
+ Alpha = GetTint().a
+ VertexPosition = Move()
+""");
+  var memberProgram=Compile(memberSource.VertexSource,memberSource.FragmentSource);
+  Pixel(Draw(),.2f,.6f,.4f,.5f);
+  gl.Uniform4(gl.GetUniformLocation(memberProgram,memberSource.ParameterUniforms["Tint"]),.4f,.2f,.1f,.8f);
+  Pixel(Draw(),.4f,.4f,.1f,.8f);
+ }
+ var uvMemberSource=Generate("Surface = Unlit\nParameters\n Tex: Texture\nOutputs\n BaseColor = Vector3(UV.x, UV.y, Sample(Tex, UV).b)");
+ Compile(uvMemberSource.VertexSource,uvMemberSource.FragmentSource);
+ Pixel(Draw(),.5f,.5f,1,1);
  // Typed user functions are actual GLSL functions, with locals, forward calls and per-pass data.
  foreach (var functionSurface in new[] { ShaderSurface.Lit, ShaderSurface.Unlit })
  {

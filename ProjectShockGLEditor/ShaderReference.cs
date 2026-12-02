@@ -24,7 +24,7 @@ internal static class ShaderReference
     internal static ShaderBuiltinFunction[] FindFunctions(string query)
     {
         return ShaderBuiltinCatalog.Functions.Values.Where(entry =>
-                Matches(query, entry.Name, entry.Description, FormatStages(entry.Stages)) ||
+                Matches(query, entry.Name, entry.Description, FormatStages(entry.Stages), entry.Example.Source, entry.Example.Description) ||
                 entry.Signatures.Any(signature => Matches(query, FormatSignature(entry, signature))))
             .OrderBy(entry => entry.Name, StringComparer.Ordinal).ToArray();
     }
@@ -32,7 +32,7 @@ internal static class ShaderReference
     internal static ShaderBuiltinData[] FindData(string query)
     {
         return ShaderBuiltinCatalog.Data.Values.Where(entry =>
-                Matches(query, entry.Name, entry.Type.ToString(), entry.Description, FormatStages(entry.Stages)))
+                Matches(query, entry.Name, entry.Type.ToString(), entry.Description, FormatStages(entry.Stages), entry.Example.Source, entry.Example.Description))
             .OrderBy(entry => entry.Name, StringComparer.Ordinal).ToArray();
     }
 
@@ -57,6 +57,9 @@ internal static class ShaderReference
             ImGui.InputTextWithHint("##Reference search", "Search names, types, signatures or descriptions", ref _search, 256);
             ImGui.TextWrapped("Functions and built-in data from ShaderBuiltinCatalog. Expand an entry for details and a complete example.");
             
+            foreach (var (type, components) in ShaderBuiltinCatalog.Components)
+                ImGui.TextWrapped(type + ": " + string.Join(" / ", components.Select(name => "." + name)) + " -> Float");
+            ImGui.TextWrapped("Components work on values, parameters and function results. Select one component at a time; multi-component swizzles are not supported.");
             if (ImGui.BeginTabBar("Reference sections"))
             {
                 if (ImGui.BeginTabItem("Functions"))

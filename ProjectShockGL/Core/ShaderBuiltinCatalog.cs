@@ -76,6 +76,14 @@ internal enum ShaderBuiltinOperation
 /// Asset Parameters remain local to each ShaderAsset.</summary>
 public static class ShaderBuiltinCatalog
 {
+    public static IReadOnlyDictionary<T, IReadOnlyList<string>> Components { get; } =
+        new ReadOnlyDictionary<T, IReadOnlyList<string>>(new Dictionary<T, IReadOnlyList<string>>
+        {
+            [T.Vector2] = Array.AsReadOnly(new[] { "x", "y" }),
+            [T.Vector3] = Array.AsReadOnly(new[] { "x", "y", "z" }),
+            [T.Color] = Array.AsReadOnly(new[] { "r", "g", "b", "a" })
+        });
+
     public static IReadOnlyDictionary<string, ShaderBuiltinData> Data { get; }
     public static IReadOnlyDictionary<string, ShaderBuiltinFunction> Functions { get; }
 
@@ -85,7 +93,7 @@ public static class ShaderBuiltinCatalog
         var functions = new Dictionary<string, ShaderBuiltinFunction>(StringComparer.Ordinal);
         var examples = new Dictionary<string, ShaderBuiltinExample>(StringComparer.Ordinal)
         {
-            ["UV"] = Example("Vector3(UV, 0)", "BaseColor"),
+            ["UV"] = Example("Vector3(UV.x, UV.y, 0)", "BaseColor"),
             ["LocalPosition"] = Example("LocalPosition", "VertexPosition"),
             ["WorldPosition"] = Example("WorldPosition * 0.1", "BaseColor"),
             ["LocalNormal"] = Example("LocalNormal * 0.5 + Vector3(0.5)", "BaseColor"),
@@ -99,7 +107,7 @@ public static class ShaderBuiltinCatalog
             ["Time"] = Example("Vector3(Sin(Time) * 0.5 + 0.5)"),
             ["UnscaledTime"] = Example("Vector3(Sin(UnscaledTime) * 0.5 + 0.5)"),
             ["ScreenSize"] = Example("Vector3(ScreenSize * 0.001, 0)", "BaseColor"),
-            ["ScreenUV"] = Example("Vector3(ScreenUV, 0)", "BaseColor"),
+            ["ScreenUV"] = Example("Vector3(ScreenUV.x, ScreenUV.y, 0)", "BaseColor"),
             ["Sample"] = Example("Sample(MainTexture, UV)", "BaseColor", "    MainTexture: Texture"),
             ["RGB"] = Example("RGB(Color(0.2, 0.8, 1, 0.5))"),
             ["Sin"] = Example("Vector3(Sin(Time) * 0.5 + 0.5)"),
@@ -110,9 +118,9 @@ public static class ShaderBuiltinCatalog
                 "Fresnel supports Vertex and Pixel, but ViewDirection makes this particular example Pixel-only."),
             ["Lerp"] = Example("Lerp(Vector3(1, 0, 0), Vector3(0, 0, 1), 0.5)", "BaseColor"),
             ["Clamp"] = Example("Vector3(Clamp(Sin(Time), 0, 1))"),
-            ["Vector2"] = Example("Vector3(Vector2(0.2, 0.8), 0)", "BaseColor"),
-            ["Vector3"] = Example("Vector3(0.2, 0.8, 1)", "BaseColor"),
-            ["Color"] = Example("Color(0.2, 0.8, 1, 1)", "BaseColor")
+            ["Vector2"] = Example("Vector3(Vector2(0.2, 0.8).x)", "BaseColor"),
+            ["Vector3"] = Example("Vector3(LocalPosition.x, LocalPosition.y, LocalPosition.z)", "BaseColor"),
+            ["Color"] = Example("Color(Tint.r, Tint.g, Tint.b, Tint.a)", "BaseColor", "    Tint: Color = Color(0.2, 0.8, 1, 0.5)")
         };
         
         AddData("UV", T.Vector2, ShaderStage.Vertex | ShaderStage.Pixel, "Surface texture coordinates.", (vertexStage, unlit) => vertexStage ? unlit ? "(uUvRect.xy + aTexCoord * uUvRect.zw)" : "aTexCoord" : "vTexCoord");

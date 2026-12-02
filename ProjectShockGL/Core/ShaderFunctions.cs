@@ -310,6 +310,7 @@ internal sealed class ShaderFunctionCompiler(ShaderAsset asset)
                         stages &= ShaderBuiltinCatalog.Data[value.Name].Stages;
                         
                         break;
+                    case ShaderComponentExpression component: pending.Push(component.Operand); break;
                     case ShaderUnaryExpression unary:
                         pending.Push(unary.Operand); 
                         

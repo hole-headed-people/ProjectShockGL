@@ -14,6 +14,7 @@ internal sealed class ShaderExpressionParser
     
     private readonly ShaderFunctionCompiler? _functions;
     private readonly IReadOnlyDictionary<string, T>? _scope;
+    
     private int _position;
     private int _depth;
     
@@ -144,7 +145,20 @@ internal sealed class ShaderExpressionParser
             return new ShaderUnaryExpression(op.Text, operand, operand.Type, _location(op.Offset));
         }
         
-        return Primary();
+        var expression = Primary();
+        while (_token.Text == ".")
+        {
+            Next();
+            var member = _token;
+            if (member.Kind != 1)
+                Fail(member.Offset, "Expected a component name after '.'.");
+            if (!ShaderBuiltinCatalog.Components.TryGetValue(expression.Type, out var components) ||
+                !components.Contains(member.Text, StringComparer.Ordinal))
+                Fail(member.Offset, $"Type {expression.Type} has no component '{member.Text}'.");
+            expression = new ShaderComponentExpression(expression, member.Text, _location(member.Offset));
+            Next();
+        }
+        return expression;
     }
 
     private ShaderExpression Primary()
@@ -405,7 +419,7 @@ internal sealed class ShaderExpressionParser
             }
         }
 
-        if ("+-*/(),".Contains(c))
+        if ("+-*/(),.".Contains(c))
         {
             _token = new(c.ToString(), start, 3); 
             

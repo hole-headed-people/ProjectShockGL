@@ -28,3 +28,6 @@ public sealed record ShaderLocalExpression(string Name, ShaderAssetParameterType
     : ShaderExpression(ValueType, SourceLocation);
 public sealed record ShaderUserCallExpression(string Function, IReadOnlyList<ShaderExpression> Arguments, ShaderAssetParameterType ValueType, ShaderSourceLocation SourceLocation)
     : ShaderExpression(ValueType, SourceLocation);
+/// <summary>Single component access; the result is always Float.</summary>
+public sealed record ShaderComponentExpression(ShaderExpression Operand, string Component, ShaderSourceLocation SourceLocation)
+    : ShaderExpression(ShaderAssetParameterType.Float, SourceLocation);

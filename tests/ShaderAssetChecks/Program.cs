@@ -141,7 +141,7 @@ foreach (var (expression, message) in new[]
     ("Vector3(1) + Color(1)", "cannot combine"), ("Vector2(1) * Vector3(1)", "cannot combine"),
     ("Vector3(1) * true", "cannot combine"), ("-false", "does not accept"),
     ("Color(1)", "cannot accept"), ("true", "cannot accept"),
-    ("Vector3(1) % 2", "Unsupported"), ("Vector3(1).x", "Unsupported"),
+    ("Vector3(1) % 2", "Unsupported"), ("Vector3(1).w", "has no component"),
     ("Vector3(1);", "Unsupported"), ("Vector3(1", "Expected"), ("Vector3(1,)", "Expected"),
     ("Vector3(1) Vector3(2)", "Unexpected"), ("Vector3(1e+)", "exponent"),
     ("Vector3(1e100)", "finite"), ("Vector3(2147483648)", "Int32"),
@@ -239,6 +239,44 @@ var editedFunctions = ShaderAsset.Parse(functionSource);
 editedFunctions.Functions["Double"] = "Double(value: Float): Float\n{\n return Missing\n}";
 try { editedFunctions.Validate(); throw new Exception("Stale function body reused"); }
 catch (ShaderAssetException error) { Check(error.Location.Line == 3 && error.Location.Column == 9); }
+// Single component access keeps a scalar Float type and preserves stage requirements.
+foreach (var (componentType, names) in ShaderBuiltinCatalog.Components)
+foreach (var member in names)
+{
+    var constructor = componentType == ShaderAssetParameterType.Color ? "Color(.2,.3,.4,.5)" :
+        componentType == ShaderAssetParameterType.Vector2 ? "Vector2(.2,.3)" : "Vector3(.2,.3,.4)";
+    Check(Expression(constructor + "." + member, ShaderAssetOutput.Alpha) is ShaderComponentExpression { Type: ShaderAssetParameterType.Float });
+}
+Check(Expression("UV.x + UV.y * 2", ShaderAssetOutput.Alpha).Type == ShaderAssetParameterType.Float);
+Check(Expression("-Vector3(1).x", ShaderAssetOutput.Alpha) is ShaderUnaryExpression { Operand: ShaderComponentExpression });
+Check(Expression("(Vector3(1) + Vector3(2)).z", ShaderAssetOutput.Alpha) is ShaderComponentExpression { Operand: ShaderBinaryExpression });
+Check(Expression("1e-2 + .5 + Vector2(1).y", ShaderAssetOutput.Alpha).Type == ShaderAssetParameterType.Float);
+foreach (var invalidMember in new[] { "UV.z", "UV.r", "Vector3(1).a", "Color(1).x",
+    "Color(1).rgba", "UV.xy", "Vector3(1).X", "(1).x", "(1.0).x", "true.x", "UV.x.y" })
+    ExpressionBad(invalidMember, "has no component", ShaderAssetOutput.Alpha);
+ExpressionBad("UV.", "Expected a component", ShaderAssetOutput.Alpha);
+ExpressionBad("ViewDirection.x", "only", ShaderAssetOutput.VertexPosition);
+FunctionBad("A(): Float\n{\n return ScreenUV.x\n}", "only in pixel", "VertexPosition = Vector3(A())");
+var memberFunction = ShaderAsset.Parse("""
+Surface = Unlit
+Parameters
+ Tint: Color = Color(.2,.3,.4,.5)
+Functions
+ Read(value: Color): Vector3
+ {
+     red: Float = value.r
+     green: Float = Tint.g
+     return Vector3(red, green, value.b)
+ }
+Outputs
+ BaseColor = Read(Tint)
+ Alpha = Tint.a
+ VertexPosition = LocalPosition + Vector3(UV.x * 0, 0, 0)
+""");
+Check(memberFunction.ParseExpressions().Count == 3);
+Check(ShaderAsset.Parse(memberFunction.ToSource()).Outputs[ShaderAssetOutput.Alpha] == "Tint.a");
+try { ShaderAsset.Parse("Surface = Lit\nOutputs\n Alpha = UV.z", "Member.shader"); throw new Exception("Invalid component accepted"); }
+catch (ShaderAssetException error) { Check(error.Location == new ShaderSourceLocation("Member.shader", 3, 13)); }
 // Every reference referenceAsset is standalone ShaderAsset source, with an accurate stage label.
 foreach (var entry in ShaderBuiltinCatalog.Data.Values)
 {

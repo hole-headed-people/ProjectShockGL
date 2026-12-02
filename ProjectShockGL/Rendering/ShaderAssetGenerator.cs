@@ -203,6 +203,7 @@ float saFresnel(vec3 n, vec3 v, float power) {
                 ShaderNameExpression { IsParameter: true } name => uniforms[name.Name],
                 ShaderNameExpression name => Data(name.Name),
                 ShaderLocalExpression local => locals![local.Name],
+                ShaderComponentExpression component => $"({Emit(component.Operand)}).{component.Component}",
                 ShaderUserCallExpression call => UserCall(call),
                 ShaderUnaryExpression unary => $"({unary.Operator}{Emit(unary.Operand)})",
                 ShaderBinaryExpression binary => Binary(binary),
