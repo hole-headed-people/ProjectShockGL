@@ -1,0 +1,7 @@
+{
+  "Class": "ProjectShockGL.Placeables.LogicToggle, ProjectShockGL",
+  "Parameters": {
+    "DebugBillboard": "Editor/Toggle"
+  },
+  "AssetId": "5d546acc-af9d-41cf-b072-6984f368da93"
+}

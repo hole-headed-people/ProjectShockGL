@@ -1,0 +1,7 @@
+﻿{
+  "Class": "ProjectShockGL.Core.Light, ProjectShockGL",
+  "Parameters": {
+    "DebugBillboard": "Editor/Entity"
+  },
+  "AssetId": "b50c56d0-3c27-4334-aae6-0c64ea8e2c1e"
+}

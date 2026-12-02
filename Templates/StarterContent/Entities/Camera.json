@@ -1,0 +1,7 @@
+{
+  "Class": "ProjectShockGL.Placeables.CameraEntity, ProjectShockGL",
+  "Parameters": {
+    "DebugMesh": "Editor/Camera"
+  },
+  "AssetId": "ce6f738f-1c25-4fba-9fcb-8b36da5ffbd7"
+}

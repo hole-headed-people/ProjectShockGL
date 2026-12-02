@@ -1,0 +1,7 @@
+{
+  "Class": "ProjectOxygenGL.Placeables.BeginPlayEvent, ProjectOxygenGL",
+  "Parameters": {
+    "DebugBillboard": "Editor/Entity"
+  },
+  "AssetId": "6215be3d-df7e-4310-94c5-c722fcded1a0"
+}

@@ -1,0 +1,7 @@
+{
+  "Class": "ProjectShockGL.Placeables.LinearMovement, ProjectShockGL",
+  "Parameters": {
+    "DebugBillboard": "Editor/LinearMovement"
+  },
+  "AssetId": "230b245a-9fa6-40fb-a364-ec93de941523"
+}

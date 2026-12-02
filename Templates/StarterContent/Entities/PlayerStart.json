@@ -1,0 +1,7 @@
+{
+  "Class": "ProjectOxygenGL.Placeables.PlayerStart, ProjectOxygenGL",
+  "Parameters": {
+    "DebugBillboard": "Editor/PlayerStart"
+  },
+  "AssetId": "04157f24-9f5c-4e04-acf4-5d8105032e79"
+}

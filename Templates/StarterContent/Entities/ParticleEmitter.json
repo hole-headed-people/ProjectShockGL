@@ -1,0 +1,7 @@
+{
+  "Class": "ProjectShockGL.Placeables.ParticleEmitter, ProjectShockGL",
+  "Parameters": {
+    "DebugBillboard": "Editor/ParticleEmitter"
+  },
+  "AssetId": "0b0eb51b-0d3d-4f83-9d87-5ce38ffdac1a"
+}

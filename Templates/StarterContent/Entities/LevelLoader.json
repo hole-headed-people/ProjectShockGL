@@ -1,0 +1,7 @@
+{
+  "Class": "ProjectShockGL.Placeables.LevelLoader, ProjectShockGL",
+  "Parameters": {
+    "DebugBillboard": "Editor/LevelLoader"
+  },
+  "AssetId": "d2506055-a15a-4199-b54b-827338afd5b8"
+}

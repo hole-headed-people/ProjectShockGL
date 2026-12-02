@@ -1,0 +1,8 @@
+{
+  "Class": "ProjectShockGL.Placeables.CameraCaptureEntity, ProjectShockGL",
+  "Parameters": {
+    "DebugBillboard": "Editor/CameraCapture",
+    "DebugMesh": "Editor/Camera"
+  },
+  "AssetId": "c90bb6a4-e7a8-44ea-9c2b-bb83d3f01681"
+}

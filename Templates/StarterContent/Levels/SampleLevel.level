@@ -1,0 +1,193 @@
+{
+  "KillY": -1000.0,
+  "SaveLevelState": true,
+  "Environment": {
+    "SkyColorEnabled": false,
+    "SkyColor": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "AmbientColor": [
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "DynamicAmbientColorEnabled": false,
+    "DynamicAmbientColor": [
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "IsFogEnabled": false,
+    "FogColor": [
+      0.5,
+      0.5,
+      0.5,
+      1.0
+    ],
+    "FogNear": 1.0,
+    "FogFar": 10.0
+  },
+  "LightmapSettings": {
+    "AtlasSize": 1024,
+    "SurfaceSize": 128,
+    "Padding": 2,
+    "SamplesPerTexel": 1,
+    "RayBias": 0.001,
+    "IndirectEnabled": true,
+    "IndirectSamples": 64,
+    "IndirectStrength": 1.0,
+    "IndirectFilterRadius": 1
+  },
+  "Placeables": [
+    {
+      "Guid": "8173733f-58cc-4af3-afb8-4cb8de74f907",
+      "Name": "BrushBox_1",
+      "Path": "BrushBox",
+      "Type": 2,
+      "IsActive": true,
+      "Layer": 1,
+      "CollidesWith": -1,
+      "SurfaceType": "Default",
+      "BackfaceCulling": true,
+      "EditorGroups": [],
+      "RenderSurfaces": [],
+      "Brush": {
+        "Faces": {},
+        "SurfaceMode": 1,
+        "AlphaCutoff": 0.5,
+        "Movable": false,
+        "SimulatePhysics": false,
+        "Size": [
+          10.0,
+          1.0,
+          10.0
+        ],
+        "Texture": "Default",
+        "TextureFormat": 1,
+        "TextureScale": 1.0,
+        "Color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "Lit": true
+      },
+      "Position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "Rotation": {
+        "X": 0.0,
+        "Y": 0.0,
+        "Z": 0.0,
+        "W": 1.0,
+        "IsIdentity": true
+      },
+      "Scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "Outputs": [],
+      "Properties": {}
+    },
+    {
+      "Guid": "f0132437-89ec-4942-931d-b43161a049e1",
+      "AssetId": "04157f24-9f5c-4e04-acf4-5d8105032e79",
+      "Name": "PlayerStart_1",
+      "Path": "Placeables/PlayerStart",
+      "Type": 1,
+      "IsActive": true,
+      "Layer": 1,
+      "CollidesWith": -1,
+      "BackfaceCulling": true,
+      "EditorGroups": [],
+      "RenderSurfaces": [
+        {
+          "ComponentType": "ProjectShockGL.Core.MeshComponent",
+          "Index": 0,
+          "SurfaceMode": 0,
+          "AlphaCutoff": 0.5
+        }
+      ],
+      "Brush": null,
+      "Position": [
+        0.0,
+        1.5,
+        0.0
+      ],
+      "Rotation": {
+        "X": 0.0,
+        "Y": 0.0,
+        "Z": 0.0,
+        "W": 1.0,
+        "IsIdentity": true
+      },
+      "Scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "Outputs": [],
+      "Properties": {
+        "Index": 0,
+        "Priority": 0
+      }
+    },
+    {
+      "Guid": "3747aa49-1d34-4ea9-9d6e-dbd1b2e04a71",
+      "AssetId": "b50c56d0-3c27-4334-aae6-0c64ea8e2c1e",
+      "Name": "Light_1",
+      "Path": "Placeables/Light",
+      "Type": 1,
+      "IsActive": true,
+      "Layer": 1,
+      "CollidesWith": -1,
+      "EditorGroups": [],
+      "RenderSurfaces": [],
+      "Brush": null,
+      "Position": [
+        0.0,
+        3.5,
+        0.0
+      ],
+      "Rotation": {
+        "X": 0.0,
+        "Y": 0.0,
+        "Z": 0.0,
+        "W": 1.0,
+        "IsIdentity": true
+      },
+      "Scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "Outputs": [],
+      "Properties": {
+        "Type": 1,
+        "Mode": 0,
+        "Color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "Intensity": 1.0,
+        "Radius": 10.0,
+        "InnerAngle": 30.0,
+        "OuterAngle": 45.0
+      }
+    }
+  ],
+  "Details": [],
+  "Folders": [],
+  "Groups": []
+}

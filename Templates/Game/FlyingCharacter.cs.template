@@ -1,0 +1,53 @@
+using System.Numerics;
+using ProjectShockGL;
+using ProjectShockGL.Core;
+
+namespace __PROJECT__.Player;
+
+public class FlyingCharacter : ProjectOxygenGL.Core.Character
+{
+    private CharacterController _controller = null!;
+    private float _pitch;
+
+    public CameraComponent View { get; private set; } = null!;
+    public float Speed { get; set; } = 5f;
+    public float FastSpeed { get; set; } = 15f;
+    public float MouseSensitivity { get; set; } = .12f;
+
+    public override void Create()
+    {
+        base.Create();
+        Layer = Layers.Get("Player");
+        View = AddComponent<CameraComponent>();
+        _controller = AddComponent<CharacterController>();
+        _controller.Radius = .25f;
+        _controller.Height = 1f;
+        _controller.StepOffset = 0;
+        _controller.SlopeLimit = 89;
+    }
+
+    public override void Start()
+    {
+        base.Start();
+        View.MakeActive();
+    }
+
+    public void Look(Vector2 delta)
+    {
+        var radians = MouseSensitivity * MathF.PI / 180f;
+        Transform.Rotation = Quaternion.Normalize(
+            Quaternion.CreateFromAxisAngle(Vector3.UnitY, -delta.X * radians) * Transform.Rotation);
+        _pitch = Math.Clamp(_pitch - delta.Y * radians, -89f * MathF.PI / 180f, 89f * MathF.PI / 180f);
+        View.LocalRotation = Quaternion.CreateFromAxisAngle(Vector3.UnitX, _pitch);
+    }
+
+    public void Fly(Vector2 movement, float vertical, bool fast)
+    {
+        var viewRotation = Transform.Rotation * View.LocalRotation;
+        var direction = Vector3.Transform(new Vector3(movement.X, 0, -movement.Y), viewRotation)
+            + Vector3.UnitY * vertical;
+        if (direction.LengthSquared() > 1) direction = Vector3.Normalize(direction);
+        // Move resolves collisions but does not apply gravity or physical forces.
+        _controller.Move(direction * (fast ? FastSpeed : Speed) * Time.DeltaSeconds);
+    }
+}

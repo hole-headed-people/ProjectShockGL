@@ -1,0 +1,19 @@
+# __PROJECT__
+
+Откройте __PROJECT__.sln в Rider. Проекты ShockGL, OxygenGL и редактор подключены исходными ссылками и доступны в этом же решении.
+
+- Запуск игры: проект __PROJECT__.
+- Запуск редактора: проект __PROJECT__.Editor.
+- Тестовый уровень: Content/Levels/SampleLevel.level. Он автоматически открывается при запуске редактора; другой уровень можно открыть через File → Open.
+- Управление: WASD — полёт относительно камеры, мышь — взгляд, Space — вверх, левый Ctrl — вниз, Shift — ускорение, Esc — освободить/захватить курсор.
+- Летающий персонаж использует CharacterController для столкновений, без гравитации. Скорости и чувствительность находятся в Player/FlyingCharacter.cs.
+
+Для разработки используется исходный __PROJECT__/Content. Настройки игры — __PROJECT__/DefaultSettings.ini, отличия редактора — __PROJECT__.Editor/EditorSettings.ini. В Debug-сборке путь исходного Content подставляется в выходную копию DefaultSettings.ini автоматически; исходный ini не изменяется.
+
+Публикация из корня проекта (PowerShell 7, .NET 8 SDK):
+
+```powershell
+./Publish.ps1
+```
+
+В dist будут __PROJECT__.exe, Editor.exe, общий Content, DefaultSettings.ini, EditorSettings.ini и необходимые библиотеки. Имя игрового exe берётся из [Game] Name. Предыдущий dist сохраняется в резервную папку. Опубликованный редактор работает с Content в dist, редактор из Rider — с исходным Content.

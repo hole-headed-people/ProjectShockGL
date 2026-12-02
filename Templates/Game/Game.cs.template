@@ -1,0 +1,5 @@
+namespace __PROJECT__;
+
+public class Game : ProjectOxygenGL.Core.Game
+{
+}

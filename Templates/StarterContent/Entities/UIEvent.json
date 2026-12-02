@@ -1,0 +1,7 @@
+{
+  "Class": "ProjectShockGL.Placeables.UIEvent, ProjectShockGL",
+  "Parameters": {
+    "DebugBillboard": "Editor/Entity"
+  },
+  "AssetId": "3a3b9c7d-932e-4224-a7ba-440c531636a0"
+}

@@ -1,0 +1,21 @@
+using ProjectShockGL;
+
+Settings.Initialize();
+ProjectShockGL.Core.Game.Initialize();
+
+if (args.Contains("--smoke-test"))
+{
+    var frames = 0;
+    Application.AfterRender += _ =>
+    {
+        if (++frames < 4) return;
+        if (ProjectShockGL.Core.Game.Instance is not __PROJECT__.Game game ||
+            game.GetPlayerCharacter() is not __PROJECT__.Player.FlyingCharacter character ||
+            ProjectShockGL.Rendering.Camera.Active != character.View.Camera)
+            throw new InvalidOperationException("The starter player camera did not activate.");
+        Log.Print("Starter game loaded the level and rendered four frames from the player camera.");
+        Application.Quit();
+    };
+}
+
+Application.Run();

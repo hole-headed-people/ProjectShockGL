@@ -1,0 +1,28 @@
+using ProjectShockGL;
+using ProjectShockGLEditor;
+
+Settings.Initialize(isEditor: true);
+ProjectShockGL.Core.Game.Initialize();
+ProjectShockGL.UI.UIActionCatalog.RegisterAssembly(typeof(__PROJECT__.Game).Assembly);
+Editor.Initialize();
+Application.Load += () =>
+{
+    var level = Settings.GetString("Game", "StartupLevel", "");
+    if (EditorLevelManager.CurrentPath == null && !string.IsNullOrWhiteSpace(level))
+        EditorLevelManager.OpenLevel(Path.Combine(Content.Path, "Levels", level + ".level"));
+};
+
+if (args.Contains("--smoke-test"))
+{
+    var frames = 0;
+    Application.AfterRender += _ =>
+    {
+        if (++frames < 4) return;
+        if (EditorLevelManager.CurrentPath == null)
+            throw new InvalidOperationException("The starter level did not open in the editor.");
+        Log.Print("Starter editor rendered four frames.");
+        Application.Quit();
+    };
+}
+
+Application.Run();

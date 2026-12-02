@@ -18,3 +18,7 @@ dotnet build ProjectShockGL.sln
 Перед запуском задайте Content в DefaultSettings.ini, а в EditorSettings.ini укажите [Settings] DefaultPath к общему файлу своей игры. Порядок настройки — в [начале руководства](docs/Guide.md#start).
 
 [Отложенные задачи](TODO.md)
+
+Создать новый проект на OxygenGL: `./CreateProject.ps1 -Name MyGame -Directory D:/RiderProjects` (PowerShell 7, .NET 8 SDK). Подробности и управление летающим персонажем — в руководстве.
+
+В Windows можно запустить `CreateProject.bat` двойным щелчком и ввести имя проекта и родительскую папку. Параметры тоже поддерживаются: `.\CreateProject.bat -Name MyGame -Directory D:\RiderProjects`. Постоянная политика выполнения PowerShell не меняется.

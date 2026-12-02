@@ -1,0 +1,7 @@
+{
+  "Class": "ProjectOxygenGL.Placeables.Trigger, ProjectOxygenGL",
+  "Parameters": {
+    "DebugBillboard": "Editor/Trigger"
+  },
+  "AssetId": "ea306225-c382-4504-b499-3193af035a82"
+}

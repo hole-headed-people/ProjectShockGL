@@ -1,0 +1,29 @@
+[Window]
+Mode=Windowed
+Width=1280
+Height=720
+VSync=true
+[Application]
+IsDebug=false
+[Game]
+Name=__PROJECT__
+Class=__PROJECT__.Game, __PROJECT__
+StateClass=ProjectOxygenGL.Core.GameState, ProjectOxygenGL
+PlayerClass=__PROJECT__.Player.FlyingPlayer, __PROJECT__
+PlayerCharacterClass=__PROJECT__.Player.FlyingCharacter, __PROJECT__
+StartupLevel=SampleLevel
+PostProcessingProfile=Default
+SaveDirectory=Saves
+[Content]
+Path=Content
+CustomPath=
+[Layers]
+0=Default
+1=Player
+2=Trigger
+[Localization]
+Tables=Default
+Language=en
+[Rendering]
+ResolutionScale=1
+ResolutionFilter=Linear

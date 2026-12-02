@@ -1,0 +1,7 @@
+{
+  "AssetId": "e6633244-b18a-4a7c-ba53-abb2a8e5d6b3",
+  "Class": "ProjectShockGL.Placeables.BrushTool, ProjectShockGL",
+  "Parameters": {
+    "DebugBillboard": "Editor/Entity"
+  }
+}

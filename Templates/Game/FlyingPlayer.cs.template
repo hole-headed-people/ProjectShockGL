@@ -1,0 +1,26 @@
+using System.Numerics;
+using ProjectOxygenGL.Core;
+using ProjectShockGL;
+using Silk.NET.Input;
+
+namespace __PROJECT__.Player;
+
+public class FlyingPlayer : ProjectOxygenGL.Core.Player
+{
+    protected override void OnGameInput()
+    {
+        if (!Application.IsFocused || GetCharacter() is not FlyingCharacter character) return;
+        character.Look(Input.MouseDeltaPosition);
+        var movement = new Vector2(
+            (Input.IsKey(Key.D) ? 1 : 0) - (Input.IsKey(Key.A) ? 1 : 0),
+            (Input.IsKey(Key.W) ? 1 : 0) - (Input.IsKey(Key.S) ? 1 : 0));
+        var vertical = (Input.IsKey(Key.Space) ? 1 : 0) - (Input.IsKey(Key.ControlLeft) ? 1 : 0);
+        character.Fly(movement, vertical, Input.IsKey(Key.ShiftLeft) || Input.IsKey(Key.ShiftRight));
+    }
+
+    protected override void OnGameOrUIInput()
+    {
+        if (Application.IsFocused && Input.IsKeyDown(Key.Escape))
+            SetInputMode(GetInputMode() == InputMode.Game ? InputMode.UI : InputMode.Game);
+    }
+}

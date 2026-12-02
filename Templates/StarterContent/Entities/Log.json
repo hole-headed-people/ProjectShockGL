@@ -1,0 +1,7 @@
+{
+  "Class": "ProjectShockGL.Placeables.Log, ProjectShockGL",
+  "Parameters": {
+    "DebugBillboard": "Editor/Message"
+  },
+  "AssetId": "46fec32b-3b34-47bc-b1b4-cd793d362d64"
+}

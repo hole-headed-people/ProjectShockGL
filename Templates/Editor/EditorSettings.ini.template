@@ -1,0 +1,21 @@
+[Settings]
+DefaultPath=../../../../__PROJECT__/DefaultSettings.ini
+[Window]
+Icon=Icons/Editor.png
+Mode=Windowed
+StartMaximized=true
+CanResize=true
+Width=1280
+Height=768
+[Game]
+Class=ProjectShockGLEditor.Game, ProjectShockGLEditor
+[Application]
+IsDebug=true
+[Physics]
+Surfaces=Default, Concrete, Metal, Wood
+
+[Play]
+Executable=../../../../__PROJECT__/bin/Debug/net8.0/__PROJECT__.exe
+
+ProjectPath=../../../../__PROJECT__/__PROJECT__.csproj
+BuildConfiguration=Debug

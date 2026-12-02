@@ -1,0 +1,54 @@
+using System.Numerics;
+using ProjectShockGL;
+using ProjectShockGL.Core;
+using ProjectShockGL.Rendering;
+using Silk.NET.Windowing;
+using Silk.NET.OpenGL;
+using TemplateSmoke.Player;
+
+void Check(bool value, string message) { if (!value) throw new Exception(message); }
+File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "DefaultSettings.ini"),
+    "[Content]\nCustomPath=" + args[0] + "\n[Layers]\n0=Default\n1=Player\n");
+Settings.Initialize();
+Layers.Load();
+var options = WindowOptions.Default;
+options.IsVisible = false;
+options.API = new GraphicsAPI(ContextAPI.OpenGL, ContextProfile.Core, ContextFlags.Default, new APIVersion(3, 3));
+using var window = Window.Create(options);
+window.Initialize();
+using var gl = window.CreateOpenGL();
+Content.Initialize(gl);
+Camera.Initialize(window);
+Physics.Initialize();
+var world = new World();
+try
+{
+    var floor = world.Spawn<BrushBox>();
+    floor.Size = new Vector3(10, 1, 10);
+    var wall = world.Spawn<BrushBox>();
+    wall.Size = new Vector3(10, 4, 1);
+    wall.Transform.Position = new Vector3(0, 2, -3);
+    var character = world.Spawn<FlyingCharacter>();
+    character.Transform.Position = new Vector3(0, 2, 0);
+    world.Update(0);
+    Check(Camera.Active == character.View.Camera, "Player camera is inactive.");
+    Time.DeltaSeconds = .1f;
+    var start = character.Transform.Position;
+    world.Update(1);
+    Check(character.Transform.Position == start, "Character falls without input.");
+    for (var i = 0; i < 20; i++) character.Fly(Vector2.Zero, -1, true);
+    Check(character.Transform.Position.Y >= .99f && character.Transform.Position.Y < 1.1f, "Flight passes through the floor.");
+    character.Transform.Position = start;
+    for (var i = 0; i < 20; i++) character.Fly(new Vector2(0, 1), 0, true);
+    Check(character.Transform.Position.Z > -2.3f && character.Transform.Position.Z < -2, "Flight passes through the wall.");
+    character.Transform.Position = start;
+    character.Look(new Vector2(100, -100));
+    character.Fly(new Vector2(0, 1), 0, false);
+    Check(character.Transform.Position.X > 0 && character.Transform.Position.Y > start.Y, "Flight does not follow camera look.");
+    character.Look(new Vector2(-100, 100));
+    character.Transform.Position = new Vector3(20);
+    character.Fly(Vector2.Zero, 1, false);
+    Check(character.Transform.Position.Y > 20, "Upward flight failed.");
+    Console.WriteLine("PASS: flying camera, no gravity, upward movement, floor and wall collisions.");
+}
+finally { world.Clear(); Content.UnloadAll(); }

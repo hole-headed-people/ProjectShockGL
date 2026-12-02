@@ -1,0 +1,7 @@
+{
+  "Class": "ProjectShockGL.Placeables.Counter, ProjectShockGL",
+  "Parameters": {
+    "DebugBillboard": "Editor/Counter"
+  },
+  "AssetId": "32767691-e514-4df1-8a52-6ebcc034875e"
+}

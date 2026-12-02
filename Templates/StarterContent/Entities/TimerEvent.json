@@ -1,0 +1,7 @@
+{
+  "Class": "ProjectShockGL.Placeables.TimerEvent, ProjectShockGL",
+  "Parameters": {
+    "DebugBillboard": "Editor/Timer"
+  },
+  "AssetId": "3b66552b-0061-46a5-bcf8-2bc56a7a6246"
+}
