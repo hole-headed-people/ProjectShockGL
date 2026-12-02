@@ -15,7 +15,6 @@ public static class Inspector
     
     private static string _before = "";
     private static string _textureSearch = "";
-    private static string _targetSearch = "";
 
     public static void Draw()
     {
@@ -329,14 +328,14 @@ public static class Inspector
                                 .Select(file => Path.ChangeExtension(Path.GetRelativePath(root, file), null)!.Replace('\\', '/'))
                                 .Order(StringComparer.OrdinalIgnoreCase).ToArray()
                             : [];
-                        if (ChooseOutputValue("##ContentAssetChoices", s, names, searchable: true, searchHint: "Search assets...") is { } assetChoice)
+                        if (EditorChoices.ChooseValue("##ContentAssetChoices", s, names, searchable: true, searchHint: "Search assets...") is { } assetChoice)
                         {
                             prop.SetValue(entity, assetChoice);
                             Changed(field, true);
                         }
                     }
                     if (prop.GetCustomAttribute<AudioGroupNameAttribute>(inherit: true) != null &&
-                        ChooseOutputValue("##AudioGroupChoices", string.IsNullOrWhiteSpace(s) ? "Master" : s,
+                        EditorChoices.ChooseValue("##AudioGroupChoices", string.IsNullOrWhiteSpace(s) ? "Master" : s,
                             ProjectShockGL.Audio.Audio.Groups.Keys.Order(StringComparer.OrdinalIgnoreCase).ToArray(),
                             searchable: true, searchHint: "Search audio groups...") is { } groupChoice)
                     {
@@ -344,7 +343,7 @@ public static class Inspector
                         Changed(field, true);
                     }
                     if (prop.GetCustomAttribute<ObjectNameAttribute>(inherit: true) != null &&
-                        ChooseOutputValue("##ObjectNameChoices", s, GetOutputTargetNames(entity.World), searchable: true) is { } choice)
+                        EditorChoices.ChooseValue("##ObjectNameChoices", s, EditorChoices.GetObjectNames(entity.World), searchable: true) is { } choice)
                     {
                         prop.SetValue(entity, choice);
                         Changed(field, true);
@@ -472,147 +471,11 @@ public static class Inspector
             }
         }
 
-        if (obj is Entity outputEntity)
+        if (obj is Entity)
         {
-            //Outputs
-
             ImGui.Separator();
-            ImGui.Text("Outputs");
-            var eventNames = GetOutputEventNames(outputEntity.GetType());
-            var world = ProjectShockGL.Core.Game.Instance.World;
-            var targetNames = outputEntity.Outputs.Count > 0 ? GetOutputTargetNames(world) : [];
-
-            for (var i = 0; i < outputEntity.Outputs.Count; i++)
-            {
-                var output = outputEntity.Outputs[i];
-
-                ImGui.PushID(i);
-
-                var eventName = output.Event;
-                
-                if (ImGui.InputText("Event", ref eventName, 64))
-                {
-                    output.Event = eventName;
-                    Changed($"Output/{i}/Event");
-                }
-
-                Finish($"Output/{i}/Event");
-
-                if (ChooseOutputValue("##EventChoices", output.Event, eventNames) is { } eventChoice)
-                {
-                    output.Event = eventChoice;
-                    Changed($"Output/{i}/Event", true);
-                }
-
-                var targetName = output.TargetName;
-                
-                if (ImGui.InputText("Target", ref targetName, 64))
-                {
-                    output.TargetName = targetName;
-                    Changed($"Output/{i}/Target");
-                }
-
-                Finish($"Output/{i}/Target");
-
-                if (ChooseOutputValue("##TargetChoices", output.TargetName, targetNames, searchable: true) is { } targetChoice)
-                {
-                    output.TargetName = targetChoice;
-                    Changed($"Output/{i}/Target", true);
-                }
-
-                var target = world.Find(output.TargetName);
-
-                if (target != null)
-                {
-                    var inputNames = InputInvoker.GetInputNames(target.GetType());
-
-                    if (inputNames.Length > 0)
-                    {
-                        var preview = string.IsNullOrEmpty(output.Input) ? "<None>" : output.Input;
-                        
-                        if (ImGui.BeginCombo("Input", preview))
-                        {
-                            if (ImGui.Selectable("<None>", string.IsNullOrEmpty(output.Input)))
-                            {
-                                output.Input = string.Empty;
-                                Changed($"Output/{i}/Input", true);
-                            }
-
-                            foreach (var inputName in inputNames)
-                            {
-                                if (inputName == nameof(Entity.SetSimulatePhysics) && target is Entity { Rigidbody: null })
-                                {
-                                    continue;
-                                }
-
-                                var selected = output.Input == inputName;
-                                
-                                if (ImGui.Selectable(inputName, selected))
-                                {
-                                    output.Input = inputName;
-                                    Changed($"Output/{i}/Input", true);
-                                }
-
-                                if (selected)
-                                {
-                                    ImGui.SetItemDefaultFocus();
-                                }
-                            }
-                            
-                            ImGui.EndCombo();
-                        }
-                    }
-                    else
-                    {
-                        var input = output.Input;
-
-                        if (ImGui.InputText("Input", ref input, 64))
-                        {
-                            output.Input = input;
-                            Changed($"Output/{i}/Input");
-                        }
-                        Finish($"Output/{i}/Input");
-                    }
-                }
-                else
-                {
-                    var input = output.Input;
-
-                    if (ImGui.InputText("Input", ref input, 64))
-                    {
-                        output.Input = input;
-                        Changed($"Output/{i}/Input");
-                    }
-                    Finish($"Output/{i}/Input");
-                }
-
-                var parameter = output.Parameter;
-                
-                if (ImGui.InputText("Parameter", ref parameter, 64))
-                {
-                    output.Parameter = parameter;
-                    Changed($"Output/{i}/Parameter");
-                }
-
-                Finish($"Output/{i}/Parameter");
-                if (ImGui.Button("Remove"))
-                {
-                    outputEntity.Outputs.RemoveAt(i);
-                    Changed("Outputs", true);
-                    i--;
-                }
-
-                ImGui.Separator();
-                ImGui.PopID();
-            }
-
-            if (ImGui.Button("Add Output"))
-            {
-                outputEntity.Outputs.Add(new OutputData());
-                Changed("Outputs", true);
-            }
+            if (ImGui.Button("Edit Outputs")) OutputsWindow.Show();
         }
-
         PrefabTools.DrawSave();
 
         ImGui.Separator();
@@ -650,86 +513,6 @@ public static class Inspector
         ImGui.End();
     }
     
-    private static string[] GetOutputEventNames(Type type)
-    {
-        return type.GetCustomAttributes<OutputEventAttribute>(inherit: true)
-            .Select(attribute => attribute.Name)
-            .Where(name => !string.IsNullOrWhiteSpace(name))
-            .Distinct(StringComparer.Ordinal)
-            .Order(StringComparer.Ordinal)
-            .ToArray();
-    }
-
-    private static string[] GetOutputTargetNames(World world)
-    {
-        return world.GetAllObjects(includePending: true)
-            .Select(obj => obj.Name)
-            .Where(name => !string.IsNullOrWhiteSpace(name))
-            .Distinct(StringComparer.Ordinal)
-            .Order(StringComparer.Ordinal)
-            .ToArray();
-    }
-
-    private static string? ChooseOutputValue(string id, string current, string[] choices, bool searchable = false, string searchHint = "Search targets...")
-    {
-        if (choices.Length == 0)
-        {
-            return null;
-        }
-
-        ImGui.SameLine();
-
-        if (!ImGui.BeginCombo(id, "", ImGuiComboFlags.NoPreview))
-        {
-            return null;
-        }
-
-        if (searchable)
-        {
-            if (ImGui.IsWindowAppearing())
-            {
-                _targetSearch = "";
-                ImGui.SetKeyboardFocusHere();
-            }
-
-            ImGui.SetNextItemWidth(220);
-            ImGui.InputTextWithHint("##TargetSearch", searchHint, ref _targetSearch, 256);
-        }
-
-        var search = searchable ? _targetSearch.Trim() : "";
-        var hasMatches = false;
-        string? choice = null;
-
-        foreach (var value in choices)
-        {
-            if (!value.Contains(search, StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            hasMatches = true;
-            var selected = value == current;
-
-            if (ImGui.Selectable(value, selected) && !selected)
-            {
-                choice = value;
-            }
-
-            if (selected && !searchable)
-            {
-                ImGui.SetItemDefaultFocus();
-            }
-        }
-
-        if (!hasMatches)
-        {
-            ImGui.TextDisabled("No matching targets");
-        }
-
-        ImGui.EndCombo();
-        return choice;
-    }
-
     private static void DrawCollisionLayers(Object obj)
     {
         var layers = Layers.GetAll();

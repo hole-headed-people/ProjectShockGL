@@ -2,6 +2,8 @@ using System.Numerics;
 using ImGuiNET;
 using ProjectShockGL;
 using ProjectShockGL.Core;
+using ProjectShockGL.Rendering;
+using ProjectShockGL.Rendering;
 
 namespace ProjectShockGLEditor;
 
@@ -15,13 +17,17 @@ public static class Palette
     private static string[] _items = [];
     private static string _currentType = "";
 
-    private static string[] ReadItems() => _tab switch
+    private static string[] ReadItems()
     {
-        "Geometry" => Content.GetAllGeometryNames(),
-        "Entity" => Content.GetAllEntityNames(),
-        "Details" => Content.GetAllDetailNames(),
-        _ => Content.GetAllPrefabNames()
-    };
+        return _tab switch
+        {
+            "Geometry" => Content.GetAllGeometryNames(),
+            "Entity" => Content.GetAllEntityNames(),
+            "Details" => Content.GetAllDetailNames(),
+            _ => Content.GetAllPrefabNames()
+        };
+    }
+
     public static void Draw()
     {
         if (!ImGui.Begin("Palette", ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoResize |
@@ -56,23 +62,16 @@ public static class Palette
             _currentType = "";
             _selected = "";
         }
+        
         ImGui.SameLine();
+        
         if (ImGui.Button("Details"))
         {
             _tab = "Details";
             _currentType = "";
             _selected = "";
         }
-        ImGui.Separator();
-        if (ImGui.Button("Create BrushBox"))
-        {
-            Editor.Execute(() =>
-            {
-                var brush = SceneObjects.Create(PlaceableType.BrushBox);
-                Editor.Report($"Created: {brush.Name}");
-            });
-        }
-
+        
         ImGui.Separator();
         
         var expectedType = _tab;
@@ -87,10 +86,15 @@ public static class Palette
         
         ImGui.SetNextItemWidth(-1);
         ImGui.InputTextWithHint("##search", "Search assets...", ref _search, 256);
+        
         if (ImGui.Button("Refresh"))
         {
             _items = ReadItems();
-            if (!_items.Contains(_selected)) _selected = "";
+            
+            if (!_items.Contains(_selected))
+            {
+                _selected = "";
+            }
         }
         
         ImGui.BeginChild("##assets", new System.Numerics.Vector2(0, Math.Max(80, ImGui.GetContentRegionAvail().Y - 65)));
@@ -112,19 +116,26 @@ public static class Palette
             Editor.Execute(() =>
             {
                 var name = _selected;
+                var position = _tab == "Geometry" ? Vector3.Zero :
+                    Camera.Active.Transform.Position + Camera.Active.Transform.Forward * 5f;
+                
                 if (_tab == "Details")
                 {
-                    var detail = SceneDetails.Create(name);
+                    var detail = SceneDetails.Create(name, position);
+                    
                     Editor.Report($"Created Detail: {detail.AssetPath}");
                     return;
                 }
                 if (_tab == "Prefab")
                 {
-                    var objects = SceneObjects.CreatePrefabSet(name, Vector3.Zero);
+                    var objects = SceneObjects.CreatePrefabSet(name, position);
+                    
                     Editor.Report($"Created prefab: {name} ({objects.Length} objects)");
                     return;
                 }
-                var obj = SceneObjects.Create(_tab == "Geometry" ? PlaceableType.Geometry : PlaceableType.Entity, name);
+                
+                var obj = SceneObjects.Create(_tab == "Geometry" ? PlaceableType.Geometry : PlaceableType.Entity, name, position);
+                
                 Editor.Report($"Created: {obj.Name}");
             });
         }
@@ -132,6 +143,18 @@ public static class Palette
         if (!canCreate)
         {
             ImGui.EndDisabled();
+        }
+
+        ImGui.SameLine();
+
+        if (ImGui.Button("Create BrushBox"))
+        {
+            Editor.Execute(() =>
+            {
+                var brush = SceneObjects.Create(PlaceableType.BrushBox);
+                
+                Editor.Report($"Created: {brush.Name}");
+            });
         }
 
         ImGui.End();

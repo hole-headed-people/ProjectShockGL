@@ -109,7 +109,11 @@ public static class ObjectManipulator
     {
         if (Mode == ManipulationMode.Resize)
         {
-            if (Selection.Details.Length > 0) return false;
+            if (Selection.Details.Length > 0)
+            {
+                return false;
+            }
+            
             return BrushResizer.Draw(screenSize, sceneMin, sceneMax, allowInput);
         }
         

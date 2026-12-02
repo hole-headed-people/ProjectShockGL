@@ -8,9 +8,11 @@ namespace ProjectShockGLEditor;
 internal sealed class EditorSelectionTarget
 {
     private EditorObjectReference? _object;
+    
     private readonly World? _world;
     private readonly Guid _detailId;
     private readonly Transform _detailTransform = new();
+    
     private DetailPlacement? _cachedDetail;
 
     private EditorSelectionTarget(Object obj) => _object = EditorObjectReference.Get(obj);
@@ -34,7 +36,8 @@ internal sealed class EditorSelectionTarget
     internal (Guid Id, bool Detail) Key => (Id, IsDetail);
     internal bool IsDestroyed => IsDetail ? Detail == null : Object!.IsDestroyed;
     internal bool IsEditorVisible => IsDetail
-        ? Detail is { } detail && (!Application.IsEditor || !detail.EditorGroups.Any(ProjectShockGL.World.HiddenEditorGroups.Contains))
+        ? Detail is { } detail && (!Application.IsEditor ||
+            (!_world!.HiddenEditorDetails.Contains(detail.Id) && !detail.EditorGroups.Any(ProjectShockGL.World.HiddenEditorGroups.Contains)))
         : Object!.IsEditorVisible;
     internal bool IsActive => Object?.IsActive ?? true;
 

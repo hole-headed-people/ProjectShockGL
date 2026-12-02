@@ -18,6 +18,7 @@ public static class SceneFolders
         if (folders != null)
             Folders.AddRange(JsonConvert.DeserializeObject<SceneFolderData[]>(JsonConvert.SerializeObject(folders))!);
         _drag = [];
+        UpdateVisibility();
     }
 
     public static SceneFolderData[] Capture()
@@ -27,18 +28,35 @@ public static class SceneFolders
         var details = world.Details.Select(detail => detail.Id).ToHashSet();
         return Folders.Select(folder => new SceneFolderData
         {
-            Id = folder.Id, Name = folder.Name, Expanded = folder.Expanded,
+            Id = folder.Id, Name = folder.Name, Expanded = folder.Expanded, Visible = folder.Visible,
             ObjectIds = folder.ObjectIds.Where(objects.Contains).ToArray(),
             DetailIds = folder.DetailIds.Where(details.Contains).ToArray()
         }).ToArray();
     }
 
+    private static void UpdateVisibility()
+    {
+        var world = ProjectShockGL.Core.Game.Instance.World;
+        world.HiddenEditorObjects.Clear();
+        world.HiddenEditorDetails.Clear();
+        foreach (var folder in Folders.Where(folder => !folder.Visible))
+        {
+            world.HiddenEditorObjects.UnionWith(folder.ObjectIds);
+            world.HiddenEditorDetails.UnionWith(folder.DetailIds);
+        }
+    }
+
+    public static void SetVisible(string id, bool visible)
+    {
+        var folder = Find(id);
+        Change(() => folder.Visible = visible);
+    }
     private static void Change(Action change)
     {
         ObjectManipulator.Commit();
         UndoRedo.CommitPending();
         var before = JsonConvert.SerializeObject(Folders);
-        try { change(); }
+        try { change(); UpdateVisibility(); }
         catch { Restore(before); throw; }
         var after = JsonConvert.SerializeObject(Folders);
         if (before != after) UndoRedo.Register(new PropertyChangeAction<string>(Restore, before, after));
@@ -120,12 +138,18 @@ public static class SceneFolders
         if (folder == null) return;
         if (detail) folder.DetailIds = folder.DetailIds.Append(copy).Distinct().ToArray();
         else folder.ObjectIds = folder.ObjectIds.Append(copy).Distinct().ToArray();
+        UpdateVisibility();
     }
 
     public static void Draw()
     {
         var targets = Targets();
         Action? pending = null;
+
+        var footerHeight = ImGui.GetFrameHeightWithSpacing() + ImGui.GetStyle().ItemSpacing.Y;
+        ImGui.BeginChild("##sceneContents", new System.Numerics.Vector2(0,
+            Math.Max(1, ImGui.GetContentRegionAvail().Y - footerHeight)));
+
         if (Folders.Count > 0)
         {
             ImGui.Selectable("Scene root (drop to move out)", false);
@@ -135,6 +159,11 @@ public static class SceneFolders
         {
             var members = targets.Where(target => Contains(folder, target)).ToArray();
             ImGui.PushID(folder.Id);
+            var visible = folder.Visible;
+            if (ImGui.Checkbox("##visible", ref visible))
+                pending = () => SetVisible(folder.Id, visible);
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Show folder contents in the editor");
+            ImGui.SameLine();
             ImGui.SetNextItemOpen(folder.Expanded);
             var flags = ImGuiTreeNodeFlags.OpenOnArrow | ImGuiTreeNodeFlags.SpanAvailWidth;
             if (members.Length > 0 && members.All(Selection.Contains)) flags |= ImGuiTreeNodeFlags.Selected;
@@ -168,6 +197,8 @@ public static class SceneFolders
         }
         foreach (var target in targets.Where(target => !Folders.Any(folder => Contains(folder, target)))) Row(target);
         if (targets.Length == 0 && Folders.Count == 0) ImGui.TextWrapped("Create an object from the Palette below.");
+        ImGui.EndChild();
+
         ImGui.Separator();
         if (ImGui.Button("New folder"))
         {

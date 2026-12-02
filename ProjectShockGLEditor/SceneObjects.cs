@@ -1,3 +1,4 @@
+using System.Numerics;
 using ProjectShockGL.Core;
 using Object = ProjectShockGL.Core.Object;
 
@@ -40,13 +41,13 @@ public static class SceneObjects
         }
     }
 
-    public static Object Create(PlaceableType type, string path = "")
+    public static Object Create(PlaceableType type, string path = "", System.Numerics.Vector3? position = null)
     {
         var stem = type == PlaceableType.BrushBox ? "BrushBox" : Path.GetFileName(path.Replace('\\', '/'));
         
         return CreateRecorded(() => EditorLevelManager.CreatePlacement(new Placeable
         {
-            Type = type, Path = path, Name = UniqueName(stem)
+            Type = type, Path = path, Name = GetUniqueName(stem), Position = position ?? Vector3.Zero
         }));
     }
 
@@ -182,7 +183,7 @@ public static class SceneObjects
         EditorLevelManager.RefreshDirty();
     }
 
-    private static string UniqueName(string stem)
+    private static string GetUniqueName(string stem)
     {
         var names = ProjectShockGL.Core.Game.Instance.World.GetAllObjects(true).Select(obj => obj.Name).ToHashSet(StringComparer.Ordinal);
         var suffix = 1;

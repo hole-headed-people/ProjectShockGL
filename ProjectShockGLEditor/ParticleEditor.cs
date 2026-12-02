@@ -303,12 +303,14 @@ public static class ParticleEditor
 
     private static void DrawParameters()
     {
+        DrawInitialVelocity();
         DrawAppearance();
         DrawMotion();
         
         foreach (var property in typeof(ParticleAsset).GetProperties())
         {
             var asset = Document.Asset;
+            if (property.Name is "InitialDirection" or "StartSpeed" or "Velocity") continue;
             if(property.Name is "VelocityOverLifetime" or "VelocityCurve" or "Noise" or "NoiseStrength" or "NoiseFrequency" or "NoiseScrollSpeed") continue;
             if (property.Name == "Rate" && asset.EmissionMode != ParticleEmissionMode.Continuous ||
                 property.Name == "BurstCount" && asset.EmissionMode != ParticleEmissionMode.Burst) continue;
@@ -388,7 +390,34 @@ public static class ParticleEditor
         }
         
         ImGui.Separator();
-        ImGui.TextWrapped("Cone: local -Z, half-angle in degrees. Velocity length is speed. Shapes do not confine living particles. Parameter changes restart the preview.");
+        ImGui.TextWrapped("Cone Direction: local -Z, half-angle in degrees. Outward: away from the shape centre. Shapes do not confine living particles. Parameter changes restart the preview.");
+    }
+
+    private static void DrawInitialVelocity()
+    {
+        ImGui.TextUnformatted("Initial velocity");
+        var asset = Document.Asset;
+        var direction = (int)asset.InitialDirection;
+        if (ImGui.Combo("Initial direction", ref direction, "Direction\0Outward\0"))
+            Execute(() => Document.Set(nameof(ParticleAsset.InitialDirection), (ParticleInitialDirection)direction));
+        if (Document.Asset.InitialDirection == ParticleInitialDirection.Direction)
+        {
+            var velocity = Document.Asset.Velocity;
+            if (ImGui.DragFloat3("Velocity", ref velocity, .05f)) Execute(() => Document.Set(nameof(ParticleAsset.Velocity), velocity));
+        }
+        var speed = Document.Asset.StartSpeed ?? new ParticleRange(Document.Asset.Velocity.Length(), Document.Asset.Velocity.Length());
+        var min = speed.Min;
+        var max = speed.Max;
+        if (ImGui.DragFloat("Min speed", ref min, .05f, 0, float.MaxValue, "%.3f", ImGuiSliderFlags.AlwaysClamp))
+            Execute(() => Document.Set(nameof(ParticleAsset.StartSpeed), new ParticleRange(min, Math.Max(min, max))));
+        if (ImGui.DragFloat("Max speed", ref max, .05f, 0, float.MaxValue, "%.3f", ImGuiSliderFlags.AlwaysClamp))
+            Execute(() => Document.Set(nameof(ParticleAsset.StartSpeed), new ParticleRange(Math.Min(min, max), max)));
+        if (Document.Asset.StartSpeed != null)
+        {
+            if (ImGui.SmallButton("Use Velocity length")) Execute(() => Document.Set(nameof(ParticleAsset.StartSpeed), null));
+        }
+        else ImGui.TextDisabled("Speed follows Velocity length until a range is edited.");
+        ImGui.Separator();
     }
 
     private static void DrawAppearance()
@@ -697,6 +726,7 @@ public static class ParticleEditor
             _particles!.Stop();
             _particles.Clear();
             _particles.Apply(Document.Asset);
+            _particles.StopAction = ParticleStopAction.None; // Keep the preview owner reusable.
             
             _error = null;
             
@@ -825,7 +855,7 @@ public static class ParticleEditor
         }
         else if (asset.Shape == ParticleShape.Cone)
         {
-            var length=Math.Max(.5f,Math.Min(5,asset.Velocity.Length()*asset.Lifetime));
+            var length=Math.Max(.5f,Math.Min(5,(asset.StartSpeed?.Max ?? asset.Velocity.Length())*asset.Lifetime));
             var spread=length*MathF.Tan(asset.ConeAngle*MathF.PI/180);
             
             Vector3 Ring(float angle,float radius,float z)=>new(MathF.Cos(angle)*radius,MathF.Sin(angle)*radius,z);

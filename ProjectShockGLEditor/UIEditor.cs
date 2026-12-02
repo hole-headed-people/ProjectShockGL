@@ -24,6 +24,9 @@ public static class UIEditor
     private static Vector2 _textureSize;
     private static Vector2 _previewOrigin;
     private static Vector2 _previewDisplay;
+    private static Vector2 _previewPan;
+    private static float _previewZoom = 1;
+    private static bool _previewPanning;
     
     private static Canvas? _preview;
     
@@ -31,6 +34,7 @@ public static class UIEditor
     private static WidgetData _selected = _asset.Root;
     
     private static string _name = "Screen";
+    private static string? _path;
     private static string? _error;
     
     private static bool _rebuild = true;
@@ -48,8 +52,18 @@ public static class UIEditor
     private static Vector2 _dragStartPosition;
     private static Vector2 _dragStartSize;
     private static Vector2 _resizeDirection;
+    private static Vector2 _dragStartAnchor;
+    private static Vector2 _dragStartPivot;
+    private static Vector2 _dragParentSize;
+    private static Vector2 _dragRectSize;
+    private static RectHandle _rectHandle;
+
+    private enum RectHandle { None, Anchor, Pivot }
+    
     private static WidgetData? _hierarchySource;
+    
     private static (WidgetData Source, WidgetData Target, int Placement)? _hierarchyDrop;
+    
     private static readonly Vector2[] ResizeHandles =
     [
         new(-1, -1), new(0, -1), new(1, -1), new(1, 0),
@@ -133,7 +147,9 @@ public static class UIEditor
         }
         
         _asset = asset;
+        
         NormalizeRoot();
+        
         _selected = selected;
         
         _dragged = null;
@@ -223,40 +239,80 @@ public static class UIEditor
     {
         foreach (var (child, _) in Nodes(node))
         {
-            if (node.Children.Contains(child) && child == target) return node;
+            if (node.Children.Contains(child) && child == target)
+            {
+                return node;
+            }
+            
             var parent = FindParent(child, target);
-            if (parent != null) return parent;
+
+            if (parent != null)
+            {
+                return parent;
+            }
         }
+        
         return null;
     }
 
     public static void DuplicateSelected()
     {
-        if (_dragged != null) return;
+        if (_dragged != null)
+        {
+            return;
+        }
+        
         var parent = FindParent(_asset.Root, _selected);
-        if (parent == null) return;
+
+        if (parent == null)
+        {
+            return;
+        }
+        
         CommitEdit();
+        
         var before = Capture();
+        
         var json = JsonConvert.SerializeObject(_selected, JsonHelper.GetSettings());
+        
         var copy = JsonConvert.DeserializeObject<WidgetData>(json, JsonHelper.GetSettings())!;
         copy.RegenerateIds();
+        
         var existingNames = new HashSet<string>(StringComparer.Ordinal);
+
+        CollectNames(_asset.Root);
+        
+        var suffix = 1;
+        var baseName = string.IsNullOrWhiteSpace(copy.Name) ? copy.Type : copy.Name;
+
+        while (existingNames.Contains(baseName + "_" + suffix))
+        {
+            suffix++;
+        }
+        
+        copy.Name = baseName + "_" + suffix;
+        
+        parent.Children.Insert(parent.Children.IndexOf(_selected) + 1, copy);
+        
+        _selected = copy;
+        
+        _rebuild = true;
+        _dirty = true;
+        
+        UndoStack.Push(new Edit(before, Capture()));
+        RedoStack.Clear();
+        
+        return;
+
         void CollectNames(WidgetData node)
         {
             existingNames.Add(node.Name);
-            foreach (var (child, _) in Nodes(node)) CollectNames(child);
+
+            foreach (var (child, _) in Nodes(node))
+            {
+                CollectNames(child);
+            }
         }
-        CollectNames(_asset.Root);
-        var suffix = 1;
-        var baseName = string.IsNullOrWhiteSpace(copy.Name) ? copy.Type : copy.Name;
-        while (existingNames.Contains(baseName + "_" + suffix)) suffix++;
-        copy.Name = baseName + "_" + suffix;
-        parent.Children.Insert(parent.Children.IndexOf(_selected) + 1, copy);
-        _selected = copy;
-        _rebuild = true;
-        _dirty = true;
-        UndoStack.Push(new Edit(before, Capture()));
-        RedoStack.Clear();
     }
 
     private static void ResetHistory()
@@ -272,16 +328,40 @@ public static class UIEditor
 
     [Flags]
     private enum Shortcut { None = 0, Undo = 1, Redo = 2, Duplicate = 4, Save = 8 }
+    
     private static Shortcut _shortcuts;
 
     internal static void PollShortcuts()
     {
-        if (!Open || !HasFocus || _pending != null) return;
-        if (!Input.IsKey(Silk.NET.Input.Key.ControlLeft) && !Input.IsKey(Silk.NET.Input.Key.ControlRight)) return;
-        if (Input.IsKeyDown(Silk.NET.Input.Key.Z)) _shortcuts |= Shortcut.Undo;
-        if (Input.IsKeyDown(Silk.NET.Input.Key.Y)) _shortcuts |= Shortcut.Redo;
-        if (Input.IsKeyDown(Silk.NET.Input.Key.D)) _shortcuts |= Shortcut.Duplicate;
-        if (Input.IsKeyDown(Silk.NET.Input.Key.S)) _shortcuts |= Shortcut.Save;
+        if (!Open || !HasFocus || _pending != null)
+        {
+            return;
+        }
+
+        if (!Input.IsKey(Silk.NET.Input.Key.ControlLeft) && !Input.IsKey(Silk.NET.Input.Key.ControlRight))
+        {
+            return;
+        }
+
+        if (Input.IsKeyDown(Silk.NET.Input.Key.Z))
+        {
+            _shortcuts |= Shortcut.Undo;
+        }
+
+        if (Input.IsKeyDown(Silk.NET.Input.Key.Y))
+        {
+            _shortcuts |= Shortcut.Redo;
+        }
+
+        if (Input.IsKeyDown(Silk.NET.Input.Key.D))
+        {
+            _shortcuts |= Shortcut.Duplicate;
+        }
+
+        if (Input.IsKeyDown(Silk.NET.Input.Key.S))
+        {
+            _shortcuts |= Shortcut.Save;
+        }
     }
 
     public static bool Open;
@@ -289,6 +369,38 @@ public static class UIEditor
     public static bool HasFocus { get; private set; }
 
     public static void Initialize(GL gl) => _gl = gl;
+
+    public static void Toggle()
+    {
+        if (Open) RequestClose();
+        else Open = true;
+    }
+
+    internal static void RequestClose()
+    {
+        EndDrag(true);
+        CommitEdit();
+        Request(() =>
+        {
+            if (_dirty)
+            {
+                Restore(new Snapshot(_savedJson, string.Empty));
+                ResetHistory();
+            }
+            Open = false;
+            HasFocus = false;
+        });
+    }
+
+    private static void CompleteRequest()
+    {
+        var action = _pending;
+        
+        _pending = null;
+        ImGui.CloseCurrentPopup();
+        
+        action?.Invoke();
+    }
 
     public static bool AllowClose()
     {
@@ -347,8 +459,21 @@ public static class UIEditor
         ImGui.SetNextWindowSize(screen * 0.94f, ImGuiCond.Appearing);
         ImGui.SetNextWindowPos(screen * 0.5f, ImGuiCond.Appearing, new Vector2(0.5f));
         
-        if (!ImGui.Begin($"UI Editor — {_name}{(_dirty ? " *" : "")}###UI Editor", ref Open))
+        var open = true;
+        var visible = ImGui.Begin($"UI Editor — {_name}{(_dirty ? " *" : "")}###UI Editor", ref open);
+
+        if (!open)
         {
+            RequestClose();
+        }
+        
+        if (!visible || !Open)
+        {
+            if (_pending != null)
+            {
+                ImGui.SetWindowCollapsed(false);
+            }
+            
             ImGui.End();
             return;
         }
@@ -358,7 +483,7 @@ public static class UIEditor
         
         if (ImGui.Button("New"))
         {
-            Request(() => { _name = "Screen"; _asset = new UIAsset(); _asset.Root.Size = _size; _selected = _asset.Root; ResetHistory(); _rebuild = true; });
+            Request(() => { _previewZoom = 1; _previewPan = Vector2.Zero; _previewPanning = false; _name = "Screen"; _path = null; _asset = new UIAsset(); _asset.Root.Size = _size; _selected = _asset.Root; ResetHistory(); _rebuild = true; });
         }
         
         ImGui.SameLine();
@@ -372,6 +497,12 @@ public static class UIEditor
         if (ImGui.Button("Save"))
         {
             Save();
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button("Save As"))
+        {
+            Save(saveAs: true);
         }
         
         ImGui.SameLine();
@@ -397,10 +528,24 @@ public static class UIEditor
         
         var shortcuts = _shortcuts;
         _shortcuts = Shortcut.None;
+        
         var duplicateRequested = shortcuts.HasFlag(Shortcut.Duplicate);
-        if (shortcuts.HasFlag(Shortcut.Undo)) Undo();
-        if (shortcuts.HasFlag(Shortcut.Redo)) Redo();
-        if (shortcuts.HasFlag(Shortcut.Save)) Save();
+
+        if (shortcuts.HasFlag(Shortcut.Undo))
+        {
+            Undo();
+        }
+
+        if (shortcuts.HasFlag(Shortcut.Redo))
+        {
+            Redo();
+        }
+
+        if (shortcuts.HasFlag(Shortcut.Save))
+        {
+            Save();
+        }
+        
         if (HasFocus && ImGui.GetIO().KeyCtrl && _pending == null)
         {
             if (!shortcuts.HasFlag(Shortcut.Undo) && ImGui.IsKeyPressed(ImGuiKey.Z))
@@ -409,7 +554,11 @@ public static class UIEditor
                 ImGui.SetKeyboardFocusHere(-1);
             }
 
-            if (ImGui.IsKeyPressed(ImGuiKey.D, false)) duplicateRequested = true;
+            if (ImGui.IsKeyPressed(ImGuiKey.D, false))
+            {
+                duplicateRequested = true;
+            }
+            
             if (!shortcuts.HasFlag(Shortcut.Redo) && ImGui.IsKeyPressed(ImGuiKey.Y))
             {
                 Redo();
@@ -435,21 +584,22 @@ public static class UIEditor
 
         if (_pending != null)
         {
-            ImGui.OpenPopup("Discard UI changes?");
+            ImGui.OpenPopup("Unsaved UI screen");
         }
         
-        if (ImGui.BeginPopupModal("Discard UI changes?", ImGuiWindowFlags.AlwaysAutoResize))
+        if (ImGui.BeginPopupModal("Unsaved UI screen", ImGuiWindowFlags.AlwaysAutoResize))
         {
-            ImGui.TextUnformatted("Discard unsaved UI changes?");
+            ImGui.TextUnformatted("Save changes to this UI screen?");
+            if (ImGui.Button("Save"))
+            {
+                Save();
+                if (!_dirty) CompleteRequest();
+            }
+            ImGui.SameLine();
             
             if (ImGui.Button("Discard"))
             {
-                var pending = _pending;
-                
-                _pending = null;
-                pending?.Invoke();
-                
-                ImGui.CloseCurrentPopup();
+                CompleteRequest();
             }
             
             ImGui.SameLine();
@@ -460,6 +610,7 @@ public static class UIEditor
                 ImGui.CloseCurrentPopup();
             }
             
+            if (_error != null) ImGui.TextWrapped(_error);
             ImGui.EndPopup();
         }
 
@@ -478,46 +629,106 @@ public static class UIEditor
         var previewWidth = Math.Max(1f, width - treeWidth - inspectorWidth - ImGui.GetStyle().ItemSpacing.X * 2);
         
         ImGui.BeginChild("UI left panels", new Vector2(treeWidth, -1));
+        
         var leftHeight = ImGui.GetContentRegionAvail().Y;
+        
         ImGui.BeginChild("Hierarchy", new Vector2(0, Math.Max(1, leftHeight * 0.65f)), ImGuiChildFlags.Border);
         ImGui.TextUnformatted("Hierarchy");
+        
         Tree(_asset.Root, "Root");
+        
         ImGui.BeginDisabled(FindParent(_asset.Root, _selected) == null || _dragged != null);
-        if (ImGui.Button("Duplicate")) duplicateRequested = true;
+
+        if (ImGui.Button("Duplicate"))
+        {
+            duplicateRequested = true;
+        }
+        
         ImGui.EndDisabled();
+        
         if (_selected != _asset.Root && ImGui.Button("Delete widget"))
         {
-            if (Remove(_asset.Root, _selected)) { _selected = _asset.Root; Changed(); }
+            if (Remove(_asset.Root, _selected))
+            {
+                _selected = _asset.Root; 
+                Changed();
+            }
         }
+        
         ImGui.EndChild();
+        
         ImGui.BeginChild("Widgets", Vector2.Zero, ImGuiChildFlags.Border);
+        
         ImGui.TextUnformatted("Widgets");
+
         foreach (var type in Types)
-            if (ImGui.Button(type)) { _selected.Children.Add(Create(type)); Changed(); }
+        {
+            if (ImGui.Button(type))
+            {
+                _selected.Children.Add(Create(type)); 
+                Changed();
+            }
+        }
+        
         ImGui.EndChild();
         ImGui.EndChild();
+        
         ImGui.SameLine();
 
-        ImGui.BeginChild("UI preview", new Vector2(previewWidth, -1), ImGuiChildFlags.Border);
+        ImGui.BeginChild("UI preview", new Vector2(previewWidth, -1), ImGuiChildFlags.Border, ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
         
         if (_texture != 0)
         {
-            var available = ImGui.GetContentRegionAvail();
-            var scale = Math.Min(available.X / _size.X, available.Y / _size.Y);
-            var display = _size * Math.Max(0.01f, scale);
-            var origin = ImGui.GetCursorScreenPos();
-            
+            if (ImGui.Button("Fit"))
+            {
+                _previewZoom = 1;
+                _previewPan = Vector2.Zero;
+                _previewPanning = false;
+            }
+
+            var available = Vector2.Max(Vector2.One, ImGui.GetContentRegionAvail());
+            var viewportOrigin = ImGui.GetCursorScreenPos();
+            var scale = Math.Max(0.01f, Math.Min(available.X / _size.X, available.Y / _size.Y));
+            ImGui.InvisibleButton("##previewCanvas", available,
+                ImGuiButtonFlags.MouseButtonLeft | ImGuiButtonFlags.MouseButtonRight);
+            var hovered = ImGui.IsItemHovered();
+            var io = ImGui.GetIO();
+            if (_dragged == null)
+            {
+                if (hovered && ImGui.IsMouseClicked(ImGuiMouseButton.Right)) _previewPanning = true;
+                if (!ImGui.IsMouseDown(ImGuiMouseButton.Right) ||
+                    !ImGui.IsWindowFocused(ImGuiFocusedFlags.RootAndChildWindows)) _previewPanning = false;
+                if (_previewPanning)
+                {
+                    _previewPan += io.MouseDelta;
+                    ImGui.SetMouseCursor(ImGuiMouseCursor.ResizeAll);
+                }
+                if (hovered && !_previewPanning && io.MouseWheel != 0)
+                {
+                    var zoom = Math.Clamp(_previewZoom * MathF.Pow(1.2f, io.MouseWheel), .1f, 10f);
+                    var local = io.MousePos - viewportOrigin;
+                    _previewPan = local - (local - _previewPan) * (zoom / _previewZoom);
+                    _previewZoom = zoom;
+                }
+            }
+
+            var display = _size * (scale * _previewZoom);
+            var origin = viewportOrigin + _previewPan;
             _previewOrigin = origin;
             _previewDisplay = display;
-            
-            ImGui.InvisibleButton("##previewCanvas", display);
-            ImGui.GetWindowDrawList().AddImage((nint)_texture, origin, origin + display,
+            var drawList = ImGui.GetWindowDrawList();
+            drawList.PushClipRect(viewportOrigin, viewportOrigin + available, true);
+            drawList.AddImage((nint)_texture, origin, origin + display,
                 new Vector2(0, 1), new Vector2(1, 0));
-            
-            var mouse = (ImGui.GetIO().MousePos - origin) / display * _size;
-            
-            var hoveredHandle = ImGui.IsItemHovered() ? FindResizeHandle(ImGui.GetIO().MousePos) : Vector2.Zero;
+
+            var mouse = (io.MousePos - origin) / display * _size;
+            var hoveredHandle = hovered && !_previewPanning ? FindResizeHandle(io.MousePos) : Vector2.Zero;
+            var hoveredPoint = hovered && !_previewPanning ? FindRectHandle(io.MousePos) : RectHandle.None;
+            if (hoveredPoint != RectHandle.None) hoveredHandle = Vector2.Zero;
+            if (hoveredPoint != RectHandle.None || _dragged != null && _rectHandle != RectHandle.None)
+                ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
             var cursorDirection = _dragged != null ? _resizeDirection : hoveredHandle;
+            
             if (cursorDirection != Vector2.Zero)
             {
                 var cursor = cursorDirection.X == 0 ? ImGuiMouseCursor.ResizeNS
@@ -525,9 +736,11 @@ public static class UIEditor
                     : cursorDirection.X == cursorDirection.Y ? ImGuiMouseCursor.ResizeNWSE : ImGuiMouseCursor.ResizeNESW;
                 ImGui.SetMouseCursor(cursor);
             }
-            if (ImGui.IsItemHovered() && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+            
+            if (hovered && !_previewPanning && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
             {
-                var hit = hoveredHandle != Vector2.Zero ? _selected : Pick(_asset.Root, mouse);
+                var hit = hoveredHandle != Vector2.Zero || hoveredPoint != RectHandle.None ? _selected : Pick(_asset.Root, mouse);
+                
                 if (hit != null)
                 {
                     _selected = hit;
@@ -535,6 +748,14 @@ public static class UIEditor
                     _dragStartMouse = mouse;
                     _dragStartPosition = hit.Position;
                     _dragStartSize = hit.Size;
+                    _dragStartAnchor = hit.Anchor;
+                    _dragStartPivot = hit.Pivot;
+                    _rectHandle = hoveredPoint;
+                    if (PreviewWidgets.TryGetValue(hit, out var draggedWidget))
+                    {
+                        _dragRectSize = draggedWidget.Rect.Size;
+                        _dragParentSize = draggedWidget.Parent?.Rect.Size ?? _size;
+                    }
                     _resizeDirection = hoveredHandle;
                     _dirtyBeforeDrag = _dirty;
                 }
@@ -575,7 +796,9 @@ public static class UIEditor
                     }
                 }
                 draw.PopClipRect();
+                DrawRectHandles(draw);
             }
+            drawList.PopClipRect();
         }
         
         ImGui.EndChild();
@@ -588,14 +811,30 @@ public static class UIEditor
         ImGui.EndChild();
         
         RecordFrame(beforeEdit);
-        if (duplicateRequested) DuplicateSelected();
+
+        if (duplicateRequested)
+        {
+            DuplicateSelected();
+        }
+        
         if (_hierarchyDrop is { } drop)
         {
             _hierarchyDrop = null;
-            try { MoveWidget(drop.Source, drop.Target, drop.Placement); }
-            catch (Exception error) { _error = error.Message; }
+
+            try
+            {
+                MoveWidget(drop.Source, drop.Target, drop.Placement);
+            }
+            catch (Exception error)
+            {
+                _error = error.Message;
+            }
         }
-        if (!ImGui.IsMouseDown(ImGuiMouseButton.Left)) _hierarchySource = null;
+
+        if (!ImGui.IsMouseDown(ImGuiMouseButton.Left))
+        {
+            _hierarchySource = null;
+        }
         
         ImGui.End();
     }
@@ -671,25 +910,65 @@ public static class UIEditor
         }
         
         var delta = mouse - _dragStartMouse;
-        if (!float.IsFinite(delta.X) || !float.IsFinite(delta.Y)) return;
+
+        if (!float.IsFinite(delta.X) || !float.IsFinite(delta.Y))
+        {
+            return;
+        }
+        
+        if (_rectHandle != RectHandle.None)
+        {
+            var extent = _rectHandle == RectHandle.Anchor ? _dragParentSize : _dragRectSize;
+            var normalized = new Vector2(extent.X > 0 ? delta.X / extent.X : 0,
+                extent.Y > 0 ? delta.Y / extent.Y : 0);
+            var start = _rectHandle == RectHandle.Anchor ? _dragStartAnchor : _dragStartPivot;
+            var value = Vector2.Clamp(start + normalized, Vector2.Zero, Vector2.One);
+            var adjustedPosition = _rectHandle == RectHandle.Anchor
+                ? _dragStartPosition - (value - start) * extent
+                : _dragStartPosition + (value - start) * extent;
+            if (value == (_rectHandle == RectHandle.Anchor ? _dragged.Anchor : _dragged.Pivot) &&
+                adjustedPosition == _dragged.Position) return;
+            if (_rectHandle == RectHandle.Anchor) _dragged.Anchor = value;
+            else _dragged.Pivot = value;
+            _dragged.Position = adjustedPosition;
+            Changed();
+            return;
+        }
         var size = _dragStartSize;
         var shift = Vector2.Zero;
+        
         if (_resizeDirection.X != 0)
         {
             size.X = Math.Max(1f, _dragStartSize.X + delta.X * _resizeDirection.X);
-            if (_resizeDirection.X < 0) shift.X = _dragStartSize.X - size.X;
+            
+            if (_resizeDirection.X < 0)
+            {
+                shift.X = _dragStartSize.X - size.X;
+            }
         }
+        
         if (_resizeDirection.Y != 0)
         {
             size.Y = Math.Max(1f, _dragStartSize.Y + delta.Y * _resizeDirection.Y);
-            if (_resizeDirection.Y < 0) shift.Y = _dragStartSize.Y - size.Y;
+
+            if (_resizeDirection.Y < 0)
+            {
+                shift.Y = _dragStartSize.Y - size.Y;
+            }
         }
+        
         var position = _resizeDirection == Vector2.Zero
             ? _dragStartPosition + delta
             : _dragStartPosition + shift + (size - _dragStartSize) * _dragged.Pivot;
-        if (position == _dragged.Position && size == _dragged.Size) return;
+
+        if (position == _dragged.Position && size == _dragged.Size)
+        {
+            return;
+        }
+        
         _dragged.Position = position;
         _dragged.Size = size;
+        
         Changed();
     }
 
@@ -698,31 +977,87 @@ public static class UIEditor
 
     private static bool CanResize(WidgetData data)
     {
-        if (data == _asset.Root || data.FillCanvas || LayoutControlled(data) || !PreviewWidgets.TryGetValue(data, out var widget)) return false;
+        if (data == _asset.Root || data.FillCanvas || LayoutControlled(data) ||
+            !PreviewWidgets.TryGetValue(data, out var widget))
+        {
+            return false;
+        }
+        
         return widget.Parent is not ProjectShockGL.UI.Button
             && !(widget.Parent is TextScrollView scroll && scroll.Body == widget);
+    }
+
+    private static Vector2 RectHandlePoint(RectHandle handle)
+    {
+        var widget = PreviewWidgets[_selected];
+        var parent = widget.Parent;
+        var position = handle == RectHandle.Anchor
+            ? (parent?.Rect.AbsolutePosition ?? Vector2.Zero) + (parent?.Rect.Size ?? _size) * _selected.Anchor
+            : widget.Rect.AbsolutePosition + widget.Rect.Size * _selected.Pivot;
+        return _previewOrigin + position / _size * _previewDisplay;
+    }
+
+    private static Vector2 RectHandleCenter(RectHandle handle)
+    {
+        // Separate labelled grips stay accessible when Anchor and Pivot coincide.
+        var offset = handle == RectHandle.Anchor ? new Vector2(18, 12) : new Vector2(42, 12);
+        return RectHandlePoint(handle) + offset;
+    }
+
+    private static RectHandle FindRectHandle(Vector2 mouse)
+    {
+        if (!CanResize(_selected) || !PreviewWidgets[_selected].Visible) return RectHandle.None;
+        foreach (var handle in new[] { RectHandle.Anchor, RectHandle.Pivot })
+        {
+            if (Vector2.DistanceSquared(mouse, RectHandleCenter(handle)) <= 64) return handle;
+        }
+        return RectHandle.None;
+    }
+
+    private static void DrawRectHandles(ImDrawListPtr draw)
+    {
+        if (!CanResize(_selected)) return;
+        foreach (var handle in new[] { RectHandle.Anchor, RectHandle.Pivot })
+        {
+            var point = RectHandlePoint(handle);
+            var center = RectHandleCenter(handle);
+            var color = handle == RectHandle.Anchor ? 0xFF70E090u : 0xFFFFA070u;
+            draw.AddLine(point, center, color);
+            draw.AddCircle(point, 3, color);
+            draw.AddCircleFilled(center, 8, 0xFF252525);
+            draw.AddCircle(center, 8, color);
+            var label = handle == RectHandle.Anchor ? "A" : "P";
+            draw.AddText(center - ImGui.CalcTextSize(label) * .5f, color, label);
+        }
     }
 
     private static Vector2 FindResizeHandle(Vector2 mouse)
     {
         if (!CanResize(_selected) || !PreviewWidgets.TryGetValue(_selected, out var widget) || !widget.Visible)
+        {
             return Vector2.Zero;
+        }
+        
         var min = _previewOrigin + widget.Rect.AbsolutePosition / _size * _previewDisplay;
         var size = widget.Rect.Size / _size * _previewDisplay;
         var closest = 49f;
         var result = Vector2.Zero;
+        
         foreach (var direction in ResizeHandles)
         {
             var center = min + size * (direction + Vector2.One) * 0.5f;
             var distance = Vector2.DistanceSquared(mouse, center);
+            
             if (distance < closest)
             {
                 closest = distance;
                 result = direction;
             }
         }
+        
         return result;
     }
+    
     private static void EndDrag(bool cancel)
     {
         if (cancel && _dragged != null)
@@ -731,6 +1066,8 @@ public static class UIEditor
             
             _dragged.Position = _dragStartPosition;
             _dragged.Size = _dragStartSize;
+            _dragged.Anchor = _dragStartAnchor;
+            _dragged.Pivot = _dragStartPivot;
             _dirty = _dirtyBeforeDrag;
             
             _rebuild = true;
@@ -775,50 +1112,92 @@ public static class UIEditor
 
     private static bool CanDrop(WidgetData source, WidgetData target, int placement)
     {
-        if (source == target || FindParent(_asset.Root, source) == null) return false;
-        if (SelectionPath(source, target) != "#missing") return false;
+        if (source == target || FindParent(_asset.Root, source) == null)
+        {
+            return false;
+        }
+
+        if (SelectionPath(source, target) != "#missing")
+        {
+            return false;
+        }
+        
         // Built-in roles remain attached to their owner.
-        if (target != _asset.Root && FindParent(_asset.Root, target) == null) return false;
+        if (target != _asset.Root && FindParent(_asset.Root, target) == null)
+        {
+            return false;
+        }
+        
         return placement == 0 || FindParent(_asset.Root, target) != null;
     }
 
     internal static bool MoveWidget(WidgetData source, WidgetData target, int placement)
     {
-        if (_dragged != null || !CanDrop(source, target, placement)) return false;
+        if (_dragged != null || !CanDrop(source, target, placement))
+        {
+            return false;
+        }
+        
         var oldParent = FindParent(_asset.Root, source)!;
         var newParent = placement == 0 ? target : FindParent(_asset.Root, target)!;
+        
         var oldIndex = oldParent.Children.IndexOf(source);
         var index = placement == 0 ? newParent.Children.Count
             : newParent.Children.IndexOf(target) + (placement > 0 ? 1 : 0);
-        if (oldParent == newParent && oldIndex < index) index--;
-        if (oldParent == newParent && oldIndex == index) return false;
+
+        if (oldParent == newParent && oldIndex < index)
+        {
+            index--;
+        }
+
+        if (oldParent == newParent && oldIndex == index)
+        {
+            return false;
+        }
 
         var position = source.Position;
+        
         if (oldParent != newParent && !source.FillCanvas)
         {
             var canvas = new Canvas();
             canvas.Resize(_size);
+
             try
             {
                 var root = _asset.Instantiate(canvas, enableActions: false);
                 canvas.Update(0);
+
                 var map = new Dictionary<WidgetData, Widget>();
+
                 Bind(_asset.Root, root, map);
+
                 position = map[source].Rect.AbsolutePosition - map[newParent].Rect.AbsolutePosition
-                    - map[newParent].Rect.Size * source.Anchor + source.Size * source.Pivot;
+                                                             - map[newParent].Rect.Size * source.Anchor +
+                           source.Size * source.Pivot;
             }
-            finally { canvas.Destroy(); }
+            finally
+            {
+                canvas.Destroy();
+            }
         }
+        
         CommitEdit();
+        
         var before = Capture();
+        
         oldParent.Children.RemoveAt(oldIndex);
         newParent.Children.Insert(index, source);
+        
         source.Position = position;
+        
         _selected = source;
+        
         _rebuild = true;
         _dirty = true;
+        
         UndoStack.Push(new Edit(before, Capture()));
         RedoStack.Clear();
+        
         return true;
     }
 
@@ -826,26 +1205,44 @@ public static class UIEditor
     {
         var min = ImGui.GetItemRectMin();
         var max = ImGui.GetItemRectMax();
+        
         if (FindParent(_asset.Root, data) != null && ImGui.BeginDragDropSource())
         {
             _hierarchySource = data;
+            
             ImGui.SetDragDropPayload("UI_WIDGET", IntPtr.Zero, 0);
             ImGui.TextUnformatted(data.Name);
             ImGui.EndDragDropSource();
         }
-        if (_hierarchySource == null) return;
+
+        if (_hierarchySource == null)
+        {
+            return;
+        }
+        
         var fraction = (ImGui.GetIO().MousePos.Y - min.Y) / Math.Max(1, max.Y - min.Y);
         var placement = fraction < 0.25f ? -1 : fraction > 0.75f ? 1 : 0;
-        if (!CanDrop(_hierarchySource, data, placement) || !ImGui.BeginDragDropTarget()) return;
+
+        if (!CanDrop(_hierarchySource, data, placement) || !ImGui.BeginDragDropTarget())
+        {
+            return;
+        }
+        
         ImGui.AcceptDragDropPayload("UI_WIDGET");
         ImGui.SetTooltip(placement == 0 ? "Make child" : placement < 0 ? "Place before" : "Place after");
+        
         if (placement != 0)
         {
             var y = placement < 0 ? min.Y : max.Y;
+            
             ImGui.GetWindowDrawList().AddLine(new Vector2(min.X, y), new Vector2(max.X, y), 0xFF40CCFF, 2);
         }
+
         if (ImGui.IsMouseReleased(ImGuiMouseButton.Left))
+        {
             _hierarchyDrop = (_hierarchySource, data, placement);
+        }
+        
         ImGui.EndDragDropTarget();
     }
 
@@ -868,6 +1265,7 @@ public static class UIEditor
         }
         
         HierarchyDragDrop(data);
+        
         if (expanded)
         {
             if (data.ButtonImage != null)
@@ -928,6 +1326,7 @@ public static class UIEditor
         }
         
         var sortOrder = data.SortOrder;
+        
         if (ImGui.InputInt("Sort order", ref sortOrder))
         {
             data.SortOrder = sortOrder;
@@ -935,17 +1334,22 @@ public static class UIEditor
         }
 
         var fillCanvas = data == _asset.Root || data.FillCanvas;
+        
         ImGui.BeginDisabled(data == _asset.Root);
+        
         if (ImGui.Checkbox("Fill Canvas", ref fillCanvas))
         {
             data.FillCanvas = fillCanvas;
             Changed();
         }
+        
         ImGui.EndDisabled();
         ImGui.BeginDisabled(data == _asset.Root || data.FillCanvas);
+        
         var position = data.Position;
 
         ImGui.BeginDisabled(LayoutControlled(data));
+        
         if (ImGui.DragFloat2("Position", ref position))
         {
             data.Position = position; 
@@ -953,6 +1357,7 @@ public static class UIEditor
         }
         
         ImGui.EndDisabled();
+        
         var size = data.Size;
 
         if (ImGui.DragFloat2("Size", ref size, 1, 0, 10000))
@@ -962,6 +1367,7 @@ public static class UIEditor
         }
         
         ImGui.BeginDisabled(LayoutControlled(data));
+        
         var anchor = data.Anchor;
 
         if (ImGui.DragFloat2("Anchor", ref anchor, 0.01f))
@@ -980,7 +1386,12 @@ public static class UIEditor
         
         ImGui.EndDisabled();
         ImGui.EndDisabled();
-        if (LayoutControlled(data)) ImGui.TextWrapped("Parent layout controls placement. Size is the preferred size; cross-axis size is overridden when StretchChildren is enabled.");
+        
+        if (LayoutControlled(data))
+        {
+            ImGui.TextWrapped("Parent layout controls placement. Size is the preferred size; cross-axis size is overridden when StretchChildren is enabled.");
+        }
+        
         var visible = data.Visible;
 
         if (ImGui.Checkbox("Visible", ref visible))
@@ -1021,23 +1432,39 @@ public static class UIEditor
                 
                 data.Atlas = Resource("Atlas", data.Atlas);
                 data.Region = Resource("Region", data.Region);
-                EnumField(data, "DrawMode", "Simple\0Sliced\0");
+                
+                EnumField(data, "DrawMode", "Simple\0Sliced\0Tiled\0");
+                
+                if ((data.Properties.Value<int?>("DrawMode") ?? 0) == (int)ImageDrawMode.Tiled)
+                {
+                    var tileScale = data.Properties.Value<float?>("TileScale") ?? 1;
+                    if (ImGui.DragFloat("Tile scale", ref tileScale, .01f, .001f, 1000))
+                    {
+                        data.Properties["TileScale"] = Math.Max(.001f, tileScale);
+                        Changed();
+                    }
+                }
                 if ((data.Properties.Value<int?>("DrawMode") ?? 0) == (int)ImageDrawMode.Sliced)
                 {
                     var border = data.Properties["Border"]?.ToObject<Vector4>() ?? Vector4.Zero;
+                    
                     if (ImGui.DragFloat4("Border (L T R B)", ref border, 1, 0, float.MaxValue))
                     {
                         data.Properties["Border"] = JObject.FromObject(Vector4.Max(border, Vector4.Zero));
                         Changed();
                     }
+                    
                     var borderScale = data.Properties.Value<float?>("BorderScale") ?? 1;
+                    
                     if (ImGui.DragFloat("Border scale", ref borderScale, .01f, .001f, 1000))
                     {
                         data.Properties["BorderScale"] = Math.Max(.001f, borderScale);
                         Changed();
                     }
+                    
                     BoolField(data, "FillCenter", true);
                     EnumField(data, "EdgeMode", "Stretch\0Tile\0");
+                    
                     if (data.Properties.Value<bool?>("FillCenter") ?? true)
                     {
                         EnumField(data, "CenterMode", "Stretch\0Tile\0");
@@ -1063,6 +1490,8 @@ public static class UIEditor
                     data.FontSize = Math.Clamp(pixels, 1, 512); 
                     Changed();
                 }
+                
+                EnumField(data, "Filter", "Linear\0Nearest\0");
                 
                 ColorField(data, "Color", Color.White);
                 BoolField(data, "WordWrap", true);
@@ -1092,30 +1521,43 @@ public static class UIEditor
                 
                 break;
         }
+
         if (data.Type is "HorizontalLayout" or "VerticalLayout")
+        {
             ImGui.TextWrapped("Padding: Left, Top, Right, Bottom. StretchChildren fills the cross axis.");
+        }
+        
         DrawEditableProperties(data);
     }
 
     private static void DrawEditableProperties(WidgetData data)
     {
         var properties = WidgetData.GetAdditionalEditableProperties(data.GetWidgetType()).ToArray();
-        if (properties.Length == 0) return;
+        
+        if (properties.Length == 0)
+        {
+            return;
+        }
 
         ImGui.Separator();
         ImGui.TextUnformatted("Properties");
+        
         var defaults = Activator.CreateInstance(data.GetWidgetType())!;
         var serializer = JsonSerializer.Create(JsonHelper.GetSettings());
+        
         foreach (var property in properties)
         {
             ImGui.PushID("Editable/" + property.Name);
+            
             try
             {
                 var type = property.PropertyType;
                 var value = data.Properties.TryGetValue(property.Name, out var token)
                     ? token.ToObject(type, serializer) : property.GetValue(defaults);
+                
                 object? edited = value;
                 var changed = false;
+                
                 if (type == typeof(string))
                 {
                     var field = (string?)value ?? "";
@@ -1207,6 +1649,7 @@ public static class UIEditor
     {
         ImGui.Separator();
         ImGui.TextUnformatted("Click / Actions");
+        
         if (ImGui.Button("Add action"))
         {
             data.ClickActions.Add(new UIActionCall { TargetId = data.Id });
@@ -1214,47 +1657,68 @@ public static class UIEditor
         }
 
         var choices = new List<(WidgetData Node, string Label)>();
+        
         void Collect(WidgetData node, string path)
         {
             var name = string.IsNullOrWhiteSpace(node.Name) ? node.Type : node.Name;
             path = path.Length == 0 ? name : path + "/" + name;
+            
             choices.Add((node, path + " [" + node.Type + "]"));
-            foreach (var (child, _) in Nodes(node)) Collect(child, path);
+            
+            foreach (var (child, _) in Nodes(node))
+            {
+                Collect(child, path);
+            }
         }
+        
         Collect(_asset.Root, "");
+        
         for (var i = 0; i < data.ClickActions.Count; i++)
         {
             var action = data.ClickActions[i];
+            
             ImGui.PushID("ClickAction/" + i);
             ImGui.TextUnformatted($"Action {i + 1}");
             ImGui.SameLine();
+            
             if (ImGui.SmallButton("Remove"))
             {
                 data.ClickActions.RemoveAt(i);
                 Changed();
                 ImGui.PopID();
+                
                 break;
             }
+            
             ImGui.SameLine();
+            
             ImGui.BeginDisabled(i == 0);
             var up = ImGui.SmallButton("Up");
             ImGui.EndDisabled();
+            
             ImGui.SameLine();
+            
             ImGui.BeginDisabled(i == data.ClickActions.Count - 1);
+            
             var down = ImGui.SmallButton("Down");
+            
             ImGui.EndDisabled();
+            
             if (up || down)
             {
                 var other = up ? i - 1 : i + 1;
                 (data.ClickActions[i], data.ClickActions[other]) = (data.ClickActions[other], data.ClickActions[i]);
                 Changed();
+                
                 ImGui.PopID();
+                
                 break;
             }
 
             var target = choices.FirstOrDefault(choice => choice.Node.Id == action.TargetId);
             var label = action.Target == UIActionTarget.Global ? "Global actions" :
                 target.Node == null ? "<Missing widget>" : target.Label;
+            
             if (ImGui.BeginCombo("Target", label))
             {
                 void SelectTarget(UIActionTarget kind, Guid id)
@@ -1265,15 +1729,25 @@ public static class UIEditor
                     action.Parameter = null;
                     Changed();
                 }
+
                 if (ImGui.Selectable("Global actions", action.Target == UIActionTarget.Global))
+                {
                     SelectTarget(UIActionTarget.Global, Guid.Empty);
+                }
+                
                 foreach (var choice in choices)
                 {
                     ImGui.PushID(choice.Node.Id.ToString());
-                    if (ImGui.Selectable(choice.Label, action.Target == UIActionTarget.Widget && action.TargetId == choice.Node.Id))
+                    
+                    if (ImGui.Selectable(choice.Label,
+                            action.Target == UIActionTarget.Widget && action.TargetId == choice.Node.Id))
+                    {
                         SelectTarget(UIActionTarget.Widget, choice.Node.Id);
+                    }
+                    
                     ImGui.PopID();
                 }
+                
                 ImGui.EndCombo();
             }
 
@@ -1281,27 +1755,39 @@ public static class UIEditor
             target = choices.FirstOrDefault(choice => choice.Node.Id == action.TargetId);
             var methods = action.Target == UIActionTarget.Global ? UIActionCatalog.GetGlobalMethods() :
                 target.Node == null ? [] : UIActionCatalog.GetWidgetMethods(target.Node.GetWidgetType());
+            
             var selected = methods.FirstOrDefault(method => method.Id == action.Method);
             var methodLabel = selected?.Label ?? (string.IsNullOrEmpty(action.Method) ? "<Select method>" : "<Missing method>");
+            
             if (ImGui.BeginCombo("Method", methodLabel))
             {
                 foreach (var method in methods)
                 {
                     ImGui.PushID(method.Id);
+                    
                     if (ImGui.Selectable(method.Label, method.Id == action.Method))
                     {
                         action.Method = method.Id;
                         action.Parameter = method.DefaultParameter();
+                        
                         Changed();
                     }
+                    
                     ImGui.PopID();
                 }
+                
                 ImGui.EndCombo();
             }
+            
             selected = methods.FirstOrDefault(method => method.Id == action.Method);
+            
             DrawActionParameter(action, selected);
+
             if (selected == null && !string.IsNullOrEmpty(action.Method))
+            {
                 ImGui.TextWrapped("Method is unavailable. Rebuild the game library or select another method.");
+            }
+            
             ImGui.Separator();
             ImGui.PopID();
         }
@@ -1310,11 +1796,16 @@ public static class UIEditor
     private static void DrawActionParameter(UIActionCall action, UIActionMethod? method)
     {
         var type = method?.ParameterType;
-        if (type == null) return;
+        if (type == null)
+        {
+            return;
+        }
+        
         // Keep invalid imported data visible rather than throwing while drawing the Inspector.
         if (type == typeof(string))
         {
             var value = action.Parameter?.Type == JTokenType.String ? action.Parameter.Value<string>()! : "";
+            
             if (ImGui.InputText("Parameter (string)", ref value, 4096, ImGuiInputTextFlags.NoUndoRedo))
             {
                 action.Parameter = new JValue(value);
@@ -1426,7 +1917,7 @@ public static class UIEditor
             var result = dialog.Open(out string? path, UIDirectory(), "");
             if (result != DialogResult.Okay || string.IsNullOrWhiteSpace(path)) return;
             var name = AssetName(path);
-            var loaded = Content.LoadUI(name);
+            var loaded = Content.LoadWidgetAsset(name);
             var validation = new Canvas();
             
             validation.Resize(_size);
@@ -1441,7 +1932,11 @@ public static class UIEditor
             }
             
             _name = name;
+            _path = Path.GetFullPath(path);
             _asset = loaded;
+            _previewZoom = 1;
+            _previewPan = Vector2.Zero;
+            _previewPanning = false;
             NormalizeRoot();
             _selected = loaded.Root;
             
@@ -1453,20 +1948,24 @@ public static class UIEditor
         catch (Exception error) { _error = error.Message; }
     }
 
-    private static void Save()
+    private static void Save(bool saveAs = false)
     {
         try
         {
-            using var dialog = new NativeFileDialog().SaveFile().AddFilter("UI JSON", "json");
-            var folder = Path.GetDirectoryName(Path.Combine(UIDirectory(), _name + ".json"))!;
-            if (!Directory.Exists(folder)) folder = UIDirectory();
-            var result = dialog.Open(out string? path, folder, Path.GetFileName(_name) + ".json");
-            if (result != DialogResult.Okay || string.IsNullOrWhiteSpace(path)) return;
-            if (!Path.HasExtension(path)) path += ".json";
+            var path = saveAs ? null : _path;
+            if (path == null)
+            {
+                using var dialog = new NativeFileDialog().SaveFile().AddFilter("UI JSON", "json");
+                var folder = _path == null ? UIDirectory() : Path.GetDirectoryName(_path)!;
+                var result = dialog.Open(out path, folder, Path.GetFileName(_name) + ".json");
+                if (result != DialogResult.Okay || string.IsNullOrWhiteSpace(path)) return;
+                if (!Path.HasExtension(path)) path += ".json";
+            }
             var name = AssetName(path);
             CommitEdit();
             NormalizeRoot();
-            Content.SaveUI(name, _asset);
+            Content.SaveWidgetAsset(name, _asset);
+            _path = Path.GetFullPath(path);
             _name = name;
 
             _savedJson = SerializeAsset();

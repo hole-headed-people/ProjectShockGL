@@ -13,6 +13,8 @@ public static class EntityAssetEditor
     private static bool _askUnsaved;
     private static AssetReferenceRepairReport? _repairReport;
     private static bool _showRepairReport;
+    private static string _classSearch = "";
+    private static Type[] _classes = [];
     public static bool Open { get; set; }
     private static EntityAssetDocument Document => _document ??= new EntityAssetDocument(Path.Combine(Content.Path, "Entities"));
 
@@ -75,6 +77,44 @@ public static class EntityAssetEditor
         catch (Exception error) { _error = error.Message; return false; }
     }
 
+    private static void DrawClassPicker()
+    {
+        if (ImGui.Button("Choose..."))
+        {
+            _classSearch = "";
+            _classes = EntityClassCatalog.GetClasses();
+            ImGui.OpenPopup("Choose Entity class");
+        }
+
+        if (ImGui.IsPopupOpen("Choose Entity class"))
+            ImGui.SetNextWindowSize(new Vector2(560, 400), ImGuiCond.Appearing);
+
+        if (!ImGui.BeginPopup("Choose Entity class")) return;
+
+        if (ImGui.IsWindowAppearing()) ImGui.SetKeyboardFocusHere();
+        ImGui.SetNextItemWidth(-1);
+        ImGui.InputTextWithHint("##classSearch", "Search class, namespace or assembly...", ref _classSearch, 256);
+        ImGui.Separator();
+        var found = false;
+        ImGui.BeginChild("##classes", Vector2.Zero);
+        foreach (var type in _classes.Where(type => EntityClassCatalog.Matches(type, _classSearch)))
+        {
+            found = true;
+            var name = EntityClassCatalog.GetClassName(type);
+            if (ImGui.Selectable(name, Document.Class == name))
+            {
+                Document.Class = name;
+                ImGui.EndChild();
+                ImGui.CloseCurrentPopup();
+                ImGui.EndPopup();
+                return;
+            }
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip(name);
+        }
+        if (!found) ImGui.TextUnformatted("No matching Entity classes.");
+        ImGui.EndChild();
+        ImGui.EndPopup();
+    }
     public static void Draw()
     {
         if (!Open) return;
@@ -104,8 +144,11 @@ public static class EntityAssetEditor
             }
             ImGui.TextUnformatted("Class");
             var type = Document.Class;
-            ImGui.SetNextItemWidth(-1);
+            var chooseWidth = ImGui.CalcTextSize("Choose...").X + ImGui.GetStyle().FramePadding.X * 2;
+            ImGui.SetNextItemWidth(Math.Max(80, ImGui.GetContentRegionAvail().X - chooseWidth - ImGui.GetStyle().ItemSpacing.X));
             if (ImGui.InputTextWithHint("##class", "Namespace.Class, Assembly", ref type, 2048)) Document.Class = type;
+            ImGui.SameLine();
+            DrawClassPicker();
             ImGui.Separator();
             ImGui.TextUnformatted("Parameters (key / type / value)");
             var remove = -1;
