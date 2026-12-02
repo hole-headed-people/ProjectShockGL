@@ -7,6 +7,7 @@ public sealed record LightmapBakeSettings
     public int Padding { get; init; } = 2;
     public int SamplesPerTexel { get; init; } = 1;
     public float RayBias { get; init; } = .001f;
+    public int BounceCount { get; init; } = 1;
     public bool IndirectEnabled { get; init; } = true;
     public int IndirectSamples { get; init; } = 64;
     public float IndirectStrength { get; init; } = 1f;
@@ -20,7 +21,8 @@ public sealed record LightmapBakeSettings
     public DirectLightBakeOptions CreateBakeOptions() => new()
     {
         SamplesPerTexel=SamplesPerTexel,RayBias=RayBias,
-        IndirectSamples=IndirectEnabled?IndirectSamples:0,
+        BounceCount=BounceCount,
+        IndirectSamples=IndirectEnabled && BounceCount > 0 ? IndirectSamples : 0,
         IndirectStrength=IndirectStrength,IndirectFilterRadius=IndirectFilterRadius
     };
 
@@ -28,7 +30,10 @@ public sealed record LightmapBakeSettings
     {
         CreatePreparationOptions().Validate();
         CreateBakeOptions().Validate();
-        if(IndirectSamples<1 || IndirectSamples>4096)
+
+        if (IndirectSamples < 1 || IndirectSamples > 4096)
+        {
             throw new ArgumentOutOfRangeException(nameof(IndirectSamples),"Use 1..4096 indirect samples, or disable GI.");
+        }
     }
 }

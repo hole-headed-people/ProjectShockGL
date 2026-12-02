@@ -29,10 +29,16 @@ internal sealed class PostProcessor : IDisposable
     private readonly GLEnum _filter;
     private readonly int[] _viewport = new int[4];
     private bool _applyEffects;
+    private bool _typedEffects;
+    private readonly BloomRenderer _bloom;
+    private float _bloomIntensity;
+    private float _bloomThreshold;
+    private float _bloomRadius;
 
     public PostProcessor(GL gl)
     {
         _gl = gl;
+        _bloom = new BloomRenderer(gl);
         
         var scale = Settings.GetFloat("Rendering", "ResolutionScale", 1f);
         _resolutionScale = float.IsFinite(scale) ? Math.Clamp(scale, 0.1f, 1f) : 1f;
@@ -55,6 +61,8 @@ internal sealed class PostProcessor : IDisposable
         }
 
         _applyEffects = PostProcessSettings.Enabled;
+        _typedEffects = PostProcessSettings.Mode == ProjectShockGL.Core.PostProcessMode.Effects;
+        _bloomIntensity = 0;
         
         if (_applyEffects)
         {
@@ -63,6 +71,14 @@ internal sealed class PostProcessor : IDisposable
             ObjectDisposedException.ThrowIf(_shader.Handle == 0, _shader);
             
             _parameters.CopyFrom(PostProcessSettings.Parameters);
+            if (_typedEffects)
+            {
+                PostProcessSettings.Effects.WriteParameters(_parameters);
+                var bloom = PostProcessSettings.Effects.Bloom;
+                _bloomIntensity = bloom.Enabled && float.IsFinite(bloom.Intensity) ? Math.Clamp(bloom.Intensity, 0, 16) : 0;
+                _bloomThreshold = float.IsFinite(bloom.Threshold) ? Math.Clamp(bloom.Threshold, 0, 16) : .8f;
+                _bloomRadius = float.IsFinite(bloom.Radius) ? Math.Clamp(bloom.Radius, 0, 64) : 1;
+            }
         }
 
         _gl.GetInteger(GetPName.Viewport, _viewport.AsSpan());
@@ -78,6 +94,7 @@ internal sealed class PostProcessor : IDisposable
             Resize(width, height);
         }
         
+        if (_bloomIntensity > 0) _bloom.Prepare(width, height, _bloomRadius);
         _gl.BindFramebuffer(FramebufferTarget.Framebuffer, _framebuffer);
         _gl.Viewport(0, 0, (uint)width, (uint)height);
         
@@ -186,6 +203,13 @@ internal sealed class PostProcessor : IDisposable
         _gl.ActiveTexture(TextureUnit.Texture0);
         
         var texture = _gl.GetInteger(GetPName.TextureBinding2D);
+        var bloomBinding = 0;
+        if (_bloomIntensity > 0)
+        {
+            _gl.ActiveTexture(TextureUnit.Texture1);
+            bloomBinding = _gl.GetInteger(GetPName.TextureBinding2D);
+            _gl.ActiveTexture(TextureUnit.Texture0);
+        }
         
         try
         {
@@ -211,9 +235,24 @@ internal sealed class PostProcessor : IDisposable
             _gl.Disable(EnableCap.CullFace);
             _gl.Disable(EnableCap.Blend);
             
+            if (_bloomIntensity > 0)
+            {
+                var bloomTexture = _bloom.Render(_color, _vao, _bloomThreshold, _bloomRadius);
+                DrawCalls += _bloom.DrawCalls;
+                _gl.ActiveTexture(TextureUnit.Texture1);
+                _gl.BindTexture(TextureTarget.Texture2D, bloomTexture);
+                _gl.ActiveTexture(TextureUnit.Texture0);
+                _gl.BindFramebuffer(FramebufferTarget.DrawFramebuffer, (uint)_destination);
+                _gl.Viewport(_viewport[0], _viewport[1], (uint)_viewport[2], (uint)_viewport[3]);
+            }
             _gl.UseProgram(_shader.Handle);
             
             _shader.Apply(_parameters);
+            if (_typedEffects)
+            {
+                _shader.Write("uBloomTexture", 1);
+                _shader.Write("uBloomIntensity", _bloomIntensity);
+            }
             
             _shader.Write("uTexture", 0);
             _shader.Write("uTime", time);
@@ -232,6 +271,12 @@ internal sealed class PostProcessor : IDisposable
             _gl.Viewport(_viewport[0], _viewport[1], (uint)_viewport[2], (uint)_viewport[3]);
             
             _gl.BindVertexArray((uint)vao);
+            if (_bloomIntensity > 0)
+            {
+                _gl.ActiveTexture(TextureUnit.Texture1);
+                _gl.BindTexture(TextureTarget.Texture2D, (uint)bloomBinding);
+            }
+            _gl.ActiveTexture(TextureUnit.Texture0);
             _gl.BindTexture(TextureTarget.Texture2D, (uint)texture);
             
             _gl.ActiveTexture((TextureUnit)activeTexture);
@@ -293,6 +338,7 @@ internal sealed class PostProcessor : IDisposable
         }
         
         ReleaseTarget();
+        _bloom.Dispose();
 
         if (_vao != 0)
         {

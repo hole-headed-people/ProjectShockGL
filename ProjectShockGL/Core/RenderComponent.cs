@@ -3,14 +3,14 @@ using ProjectShockGL.Rendering;
 
 namespace ProjectShockGL.Core;
 
-
-
 public class RenderComponent : Component
 {
     private SurfaceMode _surfaceMode = SurfaceMode.Opaque;
     
     private float _alphaCutoff = 0.5f;
 
+    internal bool EffectiveLit => ResolveLit();
+    
     public SurfaceMode SurfaceMode
     {
         get => _surfaceMode;
@@ -33,6 +33,7 @@ public class RenderComponent : Component
 
     public Color Color { get; set; } = Color.White;
     public ShaderProgram? Shader { get; set; }
+    public ShaderAsset? ShaderAsset { get; set; }
     public ShaderParameters ShaderParameters { get; } = new();
     public Vector3 Offset { get; set; }
     public float Scale { get; set; } = 1f;
@@ -43,4 +44,14 @@ public class RenderComponent : Component
     public int RenderOrder { get; set; } = 0;
     
     public virtual void Render(RenderQueue queue){}
+    
+    protected ShaderProgram? ResolveShader()
+    {
+        return ShaderAsset == null ? Shader : Content.GetShaderAssetProgram(ShaderAsset);
+    }
+    
+    protected bool ResolveLit()
+    {
+        return ShaderAsset?.Surface == ShaderSurface.Lit || ShaderAsset == null && Lit;
+    }
 }

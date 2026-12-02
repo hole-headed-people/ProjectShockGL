@@ -7,6 +7,8 @@ namespace ProjectShockGL.Core;
 
 public enum ParticleShape { Point, Box, Sphere, Cone }
 public enum ParticleEmissionMode { Continuous, Burst }
+public enum ParticleInitialDirection { Direction, Outward }
+public enum ParticleStopAction { None, Disable, Destroy }
 
 public sealed class ParticleAsset
 {
@@ -31,6 +33,8 @@ public sealed class ParticleAsset
     [JsonConverter(typeof(StringEnumConverter))]
     public ParticleEmissionMode EmissionMode { get; init; } = ParticleEmissionMode.Continuous;
     public int BurstCount { get; init; } = 10;
+    [JsonConverter(typeof(StringEnumConverter))]
+    public ParticleStopAction StopAction { get; init; } = ParticleStopAction.None;
 
     public int MaxParticles { get; init; } = 512;
     
@@ -38,6 +42,9 @@ public sealed class ParticleAsset
     public float Lifetime { get; init; } = 3;
     public float Size { get; init; } = .1f;
     
+    [JsonConverter(typeof(StringEnumConverter))]
+    public ParticleInitialDirection InitialDirection { get; init; } = ParticleInitialDirection.Direction;
+    public ParticleRange? StartSpeed { get; init; }
     public Vector3 Velocity { get; init; } = Vector3.UnitY;
     public Vector3 Acceleration { get; init; }
     public Vector3 Offset { get; init; }
@@ -71,6 +78,9 @@ public sealed class ParticleAsset
         if(!ParticleMotion.Finite(NoiseStrength) || NoiseStrength.X<0 || NoiseStrength.Y<0 || NoiseStrength.Z<0 ||
             !float.IsFinite(NoiseFrequency) || NoiseFrequency<0 || !float.IsFinite(NoiseScrollSpeed) || NoiseScrollSpeed<0)
             throw new InvalidDataException("Noise settings must be finite and nonnegative.");
+        if (!Enum.IsDefined(InitialDirection)) throw new InvalidDataException("Invalid initial particle direction.");
+        if (!Enum.IsDefined(StopAction)) throw new InvalidDataException("Invalid particle stop action.");
+        StartSpeed?.Validate(0);
         StartSize?.Validate(0);
         StartLifetime?.Validate(float.Epsilon);
         StartRotation.Validate(float.MinValue);
@@ -91,7 +101,7 @@ public sealed class ParticleAsset
         {
             Shape = Shape, BoxSize = BoxSize, Radius = Radius, ConeAngle = ConeAngle,
             Rate = Rate, MaxParticles = MaxParticles, Lifetime = Lifetime, Size = Size,
-            Velocity = Velocity, Acceleration = Acceleration
+            InitialDirection = InitialDirection, StartSpeed = StartSpeed, Velocity = Velocity, Acceleration = Acceleration
         };
 
         if (!float.IsFinite(Offset.X) || !float.IsFinite(Offset.Y) || !float.IsFinite(Offset.Z) ||
@@ -117,12 +127,13 @@ public sealed class ParticleAsset
             SphereSurface = component.SphereSurface, ConeAngle = component.ConeAngle,
             PlayOnStart = component.PlayOnStart, Rate = component.Rate, MaxParticles = component.MaxParticles,
             Lifetime = component.Lifetime, Size = component.Size, Velocity = component.Velocity,
+            InitialDirection = component.InitialDirection, StartSpeed = component.StartSpeed,
             Acceleration = component.Acceleration, Offset = component.Offset, Color = component.Color,
             StartSize=component.StartSize, StartLifetime=component.StartLifetime,
             StartRotation=component.StartRotation, RotationSpeed=component.RotationSpeed,
             SizeOverLifetime=component.SizeOverLifetime, ColorOverLifetime=component.ColorOverLifetime,
             SizeCurve=component.SizeCurve, ColorGradient=component.ColorGradient,
-            EmissionMode = component.EmissionMode, BurstCount = component.BurstCount,
+            EmissionMode = component.EmissionMode, BurstCount = component.BurstCount, StopAction = component.StopAction,
             VelocityOverLifetime=component.VelocityOverLifetime, VelocityCurve=component.VelocityCurve,
             Noise=component.Noise, NoiseStrength=component.NoiseStrength, NoiseFrequency=component.NoiseFrequency, NoiseScrollSpeed=component.NoiseScrollSpeed,
             BlendMode = component.BlendMode,

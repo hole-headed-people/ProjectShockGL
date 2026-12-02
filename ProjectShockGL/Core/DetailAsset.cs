@@ -14,11 +14,13 @@ public sealed class DetailAsset
     
     public Color Color { get; init; } = Color.White;
     
+    public string? ShaderAsset { get; init; }
     public string? Shader { get; init; }
     public string? FragmentShader { get; init; }
     public Dictionary<string, object> ShaderParameters { get; init; } = [];
 
     public bool Lit { get; init; } = true;
+    [JsonIgnore] internal bool EffectiveLit => ShaderAsset == null ? Lit : Content.LoadShaderAsset(ShaderAsset).Surface == ShaderSurface.Lit;
     public bool BackfaceCulling { get; init; } = true;
     public bool CastBakedShadow { get; init; } = true;
 
@@ -26,6 +28,7 @@ public sealed class DetailAsset
     {
         ValidateReference(Mesh, nameof(Mesh));
         ValidateReference(Texture, nameof(Texture));
+        if (ShaderAsset != null) ValidateReference(ShaderAsset, nameof(ShaderAsset));
         if (Shader != null) ValidateReference(Shader, nameof(Shader));
         if (FragmentShader != null) ValidateReference(FragmentShader, nameof(FragmentShader));
         if (ShaderParameters == null || ShaderParameters.Keys.Any(key => string.IsNullOrWhiteSpace(key) || ShaderProgram.IsEngineUniform(key)))

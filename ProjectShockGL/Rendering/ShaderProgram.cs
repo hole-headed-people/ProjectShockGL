@@ -11,6 +11,7 @@ public sealed class ShaderProgram : IDisposable
     private readonly Dictionary<string, object> _defaults = new(StringComparer.Ordinal);
     
     private readonly Dictionary<string, (UniformType Type, int Size)> _uniforms = new(StringComparer.Ordinal);
+    internal ShaderAssetBinding? AssetBinding { get; set; }
     public uint Handle { get; private set; }
 
     internal ShaderProgram(GL gl, Shader vertex, Shader fragment)
@@ -77,6 +78,8 @@ public sealed class ShaderProgram : IDisposable
 
     internal void Apply(ShaderParameters? parameters)
     {
+        if (AssetBinding != null) { AssetBinding.Apply(this, parameters); return; }
+
         foreach (var pair in _defaults)
         {
             Write(pair.Key, pair.Value);
@@ -134,6 +137,7 @@ public sealed class ShaderProgram : IDisposable
     {
         ObjectDisposedException.ThrowIf(Handle == 0, this);
         
+        if (AssetBinding != null) return AssetBinding.Convert(values);
         var result = new ShaderParameters();
         
         foreach (var pair in values)
@@ -217,7 +221,7 @@ public sealed class ShaderProgram : IDisposable
     {
         return name is
                    "uProjection" or "uView" or "uModel" or "uTexture" or "uColor" or "uUvRect" or
-                   "uSurfaceMode" or "uAlphaCutoff" or "uCameraPos" or "uTime" or "uUnscaledTime" or "uFogColor" or "uFogNear" or "uFogFar" or
+                   "uCameraForward" or "uCameraRight" or "uCameraUp" or "uViewportOrigin" or "uSurfaceMode" or "uAlphaCutoff" or "uCameraPos" or "uTime" or "uUnscaledTime" or "uFogColor" or "uFogNear" or "uFogFar" or
                    "uFogEnabled" or "uForceUnlit" or "uScreenSize" or "uTexelSize" or "uAmbientColor" or "uMainLightEnabled" or
                    "uLightDirection" or "uLightColor" or "uLightIntensity" or "uPointLightCount" or "uLightmap" or "uLightmapEnabled" or "uLightmapScaleOffset" ||
                name.StartsWith("uPointLight", StringComparison.Ordinal);

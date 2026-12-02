@@ -50,6 +50,7 @@ public static class Application
 
     private static bool _isShowingOverlayStatistics;
     
+    public static RenderStatistics RenderStatistics => _graphics?.Statistics ?? default;
     public static double UpdateTimeMs { get; private set; }
     public static double RenderTimeMs { get; private set; }
     public static double Fps { get; private set; }

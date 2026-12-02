@@ -46,6 +46,6 @@ public sealed class DebugDraw
 
     public void Billboard(Vector3 position, Vector2 size, Texture texture, Color color, bool ignoreDepth = false)
     {
-        _graphics.DrawBillboard(position, size, texture, color, ignoreDepth: ignoreDepth);
+        _graphics.DrawBillboard(position, size, texture, color, ignoreDepth: ignoreDepth, ignoreFog: true);
     }
 }

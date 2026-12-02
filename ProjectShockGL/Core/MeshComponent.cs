@@ -32,10 +32,10 @@ public class MeshComponent : RenderComponent
             Rotation = Owner.Transform.Rotation * LocalRotation,
             Scale = UseParentScale ? Owner.Transform.Scale * Scale : new Vector3(Scale),
             Texture = Texture,
-            Shader = Shader,
-            ShaderParameters = Shader == null ? null : ShaderParameters.Snapshot(),
+            Shader = ResolveShader(),
+            ShaderParameters = ShaderAsset == null && Shader == null ? null : ShaderParameters.Snapshot(),
             BackfaceCulling = BackfaceCulling,
-            Lit = Lit,
+            Lit = ResolveLit(),
             IgnoreDepth = IgnoreDepth,
             RenderOrder = RenderOrder
         };

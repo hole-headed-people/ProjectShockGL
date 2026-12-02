@@ -17,15 +17,16 @@ public class BillboardComponent : RenderComponent
         var command = new BillboardCommand()
         {
             Mode = Mode,
+            IgnoreFog = IsDebug,
             UseDynamicAmbient = !Owner.IsStatic && !IsDebug,
             SurfaceMode = SurfaceMode, AlphaCutoff = AlphaCutoff,
             Color = Color,
             Texture = Texture,
             Size = UseParentScale ? new Vector2(parentScale.X, parentScale.Y) * Scale : new Vector2(Scale),
             Position = Owner.Transform.Position + Offset,
-            Shader = Shader,
-            ShaderParameters = Shader == null ? null : ShaderParameters.Snapshot(),
-            Lit = Lit,
+            Shader = ResolveShader(),
+            ShaderParameters = ShaderAsset == null && Shader == null ? null : ShaderParameters.Snapshot(),
+            Lit = ResolveLit(),
             IgnoreDepth = IgnoreDepth,
             RenderOrder = RenderOrder
         };

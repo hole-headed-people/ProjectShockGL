@@ -30,6 +30,7 @@ public class Text : Widget
     public string Content { get; set; } = string.Empty;
     
     public Font? Font { get; set; }
+    public FontFilter Filter { get; set; } = FontFilter.Linear;
     public Color Color { get; set; } = Color.White;
     
     public bool WordWrap { get; set; } = true;
@@ -127,7 +128,7 @@ public class Text : Widget
         };
         
         graphics.DrawUIText(layout, Font.Texture, origin, Rect.Size, horizontalAlignment: HorizontalAlignment,
-            verticalOffset: vertical, Color, ClipToRect);
+            verticalOffset: vertical, Color, ClipToRect, Filter);
     }
     protected override void OnDestroy()
     {

@@ -49,7 +49,9 @@ public class Object
     protected virtual bool IsSaveableByDefault => false;
 
     public List<string> EditorGroups { get; } = [];
-    public bool IsEditorVisible => !Application.IsEditor || !EditorGroups.Any(ProjectShockGL.World.HiddenEditorGroups.Contains);
+    public bool IsEditorVisible => !Application.IsEditor ||
+        (OwningWorld?.HiddenEditorObjects.Contains(Guid) != true &&
+         !EditorGroups.Any(ProjectShockGL.World.HiddenEditorGroups.Contains));
     
     protected virtual bool CanBeStatic => true;
     protected virtual bool AlwaysStatic => false;

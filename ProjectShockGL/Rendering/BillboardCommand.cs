@@ -13,6 +13,7 @@ public class BillboardCommand : RenderCommand
     public ShaderParameters? ShaderParameters { get; set; }
     public bool Lit { get; set; }
     public bool IgnoreDepth { get; set; }
+    public bool IgnoreFog { get; set; }
 
     internal override Vector3 SortPosition => Position;
     internal override bool IsOverlay => IgnoreDepth;
@@ -21,7 +22,7 @@ public class BillboardCommand : RenderCommand
     {
         if (Texture != null)
         {
-            graphics.DrawBillboard(Position, Size, Texture, Color, Lit, IgnoreDepth, Shader, ShaderParameters, Mode, SurfaceMode, AlphaCutoff, UseDynamicAmbient);
+            graphics.DrawBillboard(Position, Size, Texture, Color, Lit, IgnoreDepth, Shader, ShaderParameters, Mode, SurfaceMode, AlphaCutoff, UseDynamicAmbient, IgnoreFog);
         }
     }
 }

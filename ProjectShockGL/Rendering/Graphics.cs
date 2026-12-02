@@ -193,10 +193,10 @@ public class Graphics
         Renderer.DrawMesh(mesh, texture, model, color, lit, ignoreDepth, shader, shaderParameters, backfaceCulling, surfaceMode, alphaCutoff, lightmap, lightmapRect, dynamicAmbient, particleBlendMode);
     }
 
-    public void DrawBillboard(Vector3 position, Vector2 size, Texture texture, Color color, bool lit = false, bool ignoreDepth = false, ShaderProgram? shader = null, ShaderParameters? shaderParameters = null, BillboardMode mode = BillboardMode.ViewAligned, SurfaceMode surfaceMode = SurfaceMode.Cutout, float alphaCutoff = 0.5f, bool dynamicAmbient = false)
+    public void DrawBillboard(Vector3 position, Vector2 size, Texture texture, Color color, bool lit = false, bool ignoreDepth = false, ShaderProgram? shader = null, ShaderParameters? shaderParameters = null, BillboardMode mode = BillboardMode.ViewAligned, SurfaceMode surfaceMode = SurfaceMode.Cutout, float alphaCutoff = 0.5f, bool dynamicAmbient = false, bool ignoreFog = false)
     {
         var model = CreateBillboardModel(_camera, position, size, mode);
-        Renderer.DrawQuadMesh(texture, model, color, lit, ignoreDepth, shader: shader, shaderParameters: shaderParameters, surfaceMode: surfaceMode, alphaCutoff: alphaCutoff, dynamicAmbient: dynamicAmbient);
+        Renderer.DrawQuadMesh(texture, model, color, lit, ignoreDepth, shader: shader, shaderParameters: shaderParameters, surfaceMode: surfaceMode, alphaCutoff: alphaCutoff, dynamicAmbient: dynamicAmbient, ignoreFog: ignoreFog);
     }
 
     internal static Matrix4x4 CreateBillboardModel(Camera camera, Vector3 position, Vector2 size, BillboardMode mode)
@@ -259,7 +259,7 @@ public class Graphics
     }
     
     internal void DrawUIText(TextLayout layout, Texture texture, Vector2 origin, Vector2 size,
-        UI.HorizontalAlignment horizontalAlignment, float verticalOffset, Color color, bool clipToRect)
+        UI.HorizontalAlignment horizontalAlignment, float verticalOffset, Color color, bool clipToRect, FontFilter filter)
     {
         var clipMin = Vector2.Zero;
         var clipMax = _uiSize;
@@ -304,7 +304,7 @@ public class Graphics
             Vertex(max.X, min.Y, uvMax.X, uvMin.Y);
             Vertex(min.X, min.Y, uvMin.X, uvMin.Y);
         }
-        if (used > 0) Renderer.DrawUIText(_textVertices.AsSpan(0, used), texture, color);
+        if (used > 0) Renderer.DrawUIText(_textVertices.AsSpan(0, used), texture, color, filter);
 
         void Vertex(float x, float y, float u, float v)
         {

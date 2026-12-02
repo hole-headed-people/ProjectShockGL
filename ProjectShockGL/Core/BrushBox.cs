@@ -29,7 +29,7 @@ public class BrushBox : Object
     
     private (string Name, TextureFormat Format) _meshTexture;
     
-    private SurfaceMode _surfaceMode = SurfaceMode.Cutout;
+    private SurfaceMode _surfaceMode = SurfaceMode.Opaque;
     
     private float _alphaCutoff = 0.5f;
     
@@ -132,6 +132,8 @@ public class BrushBox : Object
     public Color Color { get; set; } = Color.White;
     
     public bool Lit { get; set; } = true;
+    public ShaderAsset? ShaderAsset { get; set; }
+    public ShaderParameters ShaderParameters { get; } = new();
     
     public float TextureScale
     {
@@ -355,6 +357,8 @@ public class BrushBox : Object
                     Texture = brush.ResolveTexture(batch.Texture);
                     Color = brush.Color;
                     Lit = brush.Lit;
+                    ShaderAsset = brush.ShaderAsset;
+                    ShaderParameters.CopyFrom(brush.ShaderParameters);
                     SurfaceMode = batch.SurfaceMode;
                     AlphaCutoff = batch.AlphaCutoff;
                     

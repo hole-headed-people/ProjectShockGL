@@ -8,12 +8,14 @@ public sealed class DirectLightBakeOptions
 {
     public float RayBias { get; init; } = .001f;
     public int SamplesPerTexel { get; init; } = 1;
+    public int BounceCount { get; init; } = 1;
     public int IndirectSamples { get; init; }
     public float IndirectStrength { get; init; } = 1f;
     public int IndirectFilterRadius { get; init; } = 1;
 
     internal void Validate()
     {
+        if (BounceCount < 0 || BounceCount > 32) throw new ArgumentOutOfRangeException(nameof(BounceCount), "Use 0..32 diffuse bounces.");
         if (!float.IsFinite(RayBias) || RayBias <= 0 || SamplesPerTexel is not (1 or 4) ||
             IndirectSamples < 0 || IndirectSamples > 4096 || !float.IsFinite(IndirectStrength) || IndirectStrength < 0 || IndirectFilterRadius < 0 || IndirectFilterRadius > 2)
         {
@@ -190,7 +192,7 @@ public static partial class DirectLightBaker
         
         Vector3[][]? indirect = null;
         int[][]? indirectTriangles = null;
-        if (options.IndirectSamples > 0 && options.IndirectStrength > 0 && options.IndirectFilterRadius > 0)
+        if (options.BounceCount > 0 && options.IndirectSamples > 0 && options.IndirectStrength > 0 && options.IndirectFilterRadius > 0)
         {
             indirect = Enumerable.Range(0,pages.Length).Select(_=>new Vector3[checked(size*size)]).ToArray();
             indirectTriangles = Enumerable.Range(0,pages.Length).Select(_=>new int[checked(size*size)]).ToArray();
@@ -281,7 +283,7 @@ public static partial class DirectLightBaker
                         
                         var value = Evaluate(input, scene, point, normal, id, options.RayBias);
                         var index = y * size + x;
-                        if (options.IndirectSamples > 0 && options.IndirectStrength > 0)
+                        if (options.BounceCount > 0 && options.IndirectSamples > 0 && options.IndirectStrength > 0)
                         {
                             var seed = unchecked((uint)id * 73856093u ^ (uint)x * 19349663u ^ (uint)y * 83492791u ^ (uint)sample * 2654435761u);
                             var bounced = EvaluateIndirect(input,scene,point,normal,id,options,seed,cancellationToken);

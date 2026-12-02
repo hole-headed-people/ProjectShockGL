@@ -97,6 +97,7 @@ public class Entity : Object
             _debugMeshComponent.IsDebug = true;
             _debugMeshComponent.IgnoreDepth = true;
             _debugMeshComponent.UseParentScale = false;
+            _debugMeshComponent.SurfaceMode = SurfaceMode.Opaque;
             
             _debugMeshComponent.RenderOrder = 500;
             
@@ -125,7 +126,7 @@ public class Entity : Object
     {
         Destroy();
     }
-
+    
     public static Entity? Create(string name, World? world = null)
     {
         var entity = Create(name, world, null);
@@ -141,6 +142,7 @@ public class Entity : Object
     internal static Entity? Create(string name, World? world, Guid? guid, Guid? assetId = null)
     {
         name = EntityAssetReferences.ResolvePath(name, assetId);
+        
         var data = Content.LoadEntity(name, assetId);
 
         if (data == null)
@@ -164,6 +166,7 @@ public class Entity : Object
 
         entity.Path = name;
         entity.AssetId = data.AssetId;
+        
         try
         {
             entity.Load(data.Parameters);

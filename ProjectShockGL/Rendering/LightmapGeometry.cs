@@ -201,7 +201,7 @@ public sealed class LightmapGeometry
                     var mode = face?.SurfaceMode ?? brush.SurfaceMode;
                     
                     return new LightmapMaterial(TextureFor(texture.Name, texture.Format), brush.Color, mode,
-                        face?.AlphaCutoff ?? brush.AlphaCutoff, renderer.BackfaceCulling, brush.Lit && mode != SurfaceMode.Transparent);
+                        face?.AlphaCutoff ?? brush.AlphaCutoff, renderer.BackfaceCulling, (brush.ShaderAsset?.Surface == ShaderSurface.Lit || brush.ShaderAsset == null && brush.Lit) && mode != SurfaceMode.Transparent);
                 }).ToArray();
                 
                 var model = Matrix4x4.CreateScale(renderer.UseParentScale ? brush.Transform.Scale * renderer.Scale : new Vector3(renderer.Scale)) * Matrix4x4.CreateFromQuaternion(brush.Transform.Rotation * renderer.LocalRotation) *
@@ -227,14 +227,14 @@ public sealed class LightmapGeometry
                         Matrix4x4.CreateFromQuaternion(obj.Transform.Rotation * component.LocalRotation) *
                         Matrix4x4.CreateTranslation(obj.Transform.Position + component.Offset);
 
-                    if (component.Shader != null)
+                    if (component.Shader != null || component.ShaderAsset != null)
                     {
                         warnings.Add($"{obj.Name}: preparation uses the undeformed source mesh; custom shader deformation is not baked.");
                     }
                     
                     Add(new LightmapSurfaceId(obj.Guid, index, false), mesh, model,
                         [new(component.Texture, component.Color, component.SurfaceMode, component.AlphaCutoff, component.BackfaceCulling,
-                            component.Lit && component.SurfaceMode != SurfaceMode.Transparent)],
+                            component.EffectiveLit && component.SurfaceMode != SurfaceMode.Transparent)],
                         new int[mesh.Indices.Length / 3]);
                 }
             }
@@ -253,7 +253,7 @@ public sealed class LightmapGeometry
                 Matrix4x4.CreateTranslation(detail.Position);
             
             Add(new LightmapSurfaceId(detail.Id, 0, true), mesh, model,
-                [new(TextureFor(asset.Texture, asset.TextureFormat), asset.Color, SurfaceMode.Cutout, .5f, asset.BackfaceCulling, asset.Lit, asset.CastBakedShadow)],
+                [new(TextureFor(asset.Texture, asset.TextureFormat), asset.Color, SurfaceMode.Cutout, .5f, asset.BackfaceCulling, asset.EffectiveLit, asset.CastBakedShadow)],
                 new int[mesh.Indices.Length / 3]);
         }
 

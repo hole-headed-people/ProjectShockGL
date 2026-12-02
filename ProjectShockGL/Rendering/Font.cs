@@ -3,6 +3,8 @@ using Silk.NET.OpenGL;
 
 namespace ProjectShockGL.Rendering;
 
+public enum FontFilter { Linear, Nearest }
+
 public sealed class Font : IDisposable
 {
     public FontAtlas Atlas { get; }

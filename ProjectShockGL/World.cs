@@ -8,11 +8,25 @@ public class World
 {
     private readonly StaticBatcher _staticBatches = new();
     private readonly DetailRenderer _detailRenderer = new();
+    
     private readonly RenderQueue _worldCommands = new();
-    public bool StaticBatchingEnabled { get; set; } = true;
+    
+    private readonly List<Object> _objects;
+    private readonly Queue<Object> _spawnedObjects;
+    
     private WorldLightmaps? _lightmaps;
-    public string? LightmapAsset => _lightmaps?.Asset;
     private LightmapBakeSettings _lightmapSettings = new();
+    
+    private Object[]? _cachedObjectsArray;
+    
+    private int _cachedObjectsVersion = -1;
+    private int _objectsVersion;
+    private int _clearVersion;
+    
+    private float _killY = -1000f;
+    
+    public bool StaticBatchingEnabled { get; set; } = true;
+    public string? LightmapAsset => _lightmaps?.Asset;
     public LightmapBakeSettings LightmapSettings
     {
         get => _lightmapSettings;
@@ -20,6 +34,7 @@ public class World
         {
             ArgumentNullException.ThrowIfNull(value);
             value.Validate();
+            
             _lightmapSettings = value;
         }
     }
@@ -28,6 +43,7 @@ public class World
     {
         var next = asset == null ? null : Content.LoadLightmap(asset);
         var previous = _lightmaps;
+        
         try
         {
             _staticBatches.Clear();
@@ -38,23 +54,20 @@ public class World
             next?.Dispose();
             throw;
         }
+        
         _lightmaps = next;
-        try { previous?.Dispose(); }
-        catch (Exception error) { Log.PrintError("The new lightmap was applied, but previous resources could not be fully released.",error); }
+
+        try
+        {
+            previous?.Dispose();
+        }
+        catch (Exception error)
+        {
+            Log.PrintError("The new lightmap was applied, but previous resources could not be fully released.",error);
+        }
     }
-
-    private readonly List<Object> _objects;
-    private readonly Queue<Object> _spawnedObjects;
+    
     internal HashSet<Guid> RemovedSaveableObjects { get; } = [];
-    
-    private Object[]? _cachedObjectsArray;
-    
-    private int _cachedObjectsVersion = -1;
-    private int _objectsVersion;
-    private int _clearVersion;
-    
-    private float _killY = -1000f;
-
     public DetailCollection Details { get; } = new();
     public bool SaveLevelState { get; set; } = true;
 
@@ -72,6 +85,9 @@ public class World
         }
     }
     
+    public HashSet<Guid> HiddenEditorObjects { get; } = [];
+    public HashSet<Guid> HiddenEditorDetails { get; } = [];
+
     public static HashSet<string> HiddenEditorGroups { get; } = new(StringComparer.Ordinal);
 
     public World()
@@ -181,8 +197,14 @@ public class World
     public void Render(RenderQueue queue, bool? debugOnly = null)
     {
         var batch = StaticBatchingEnabled && !Application.IsEditor && debugOnly != true;
-        if (!batch && debugOnly != true) _staticBatches.Clear();
+
+        if (!batch && debugOnly != true)
+        {
+            _staticBatches.Clear();
+        }
+        
         var target = _worldCommands;
+        
         try
         {
             foreach (var obj in _objects)
@@ -193,10 +215,27 @@ public class World
                 }
             }
 
-            if (debugOnly != true) _lightmaps?.Apply(_worldCommands.Commands);
-            if (batch) _staticBatches.Submit(_worldCommands.Commands, queue);
-            else foreach (var command in _worldCommands.Commands) queue.Add(command);
-            if (debugOnly != true) _detailRenderer.Submit(Details, queue, _lightmaps);
+            if (debugOnly != true)
+            {
+                _lightmaps?.Apply(_worldCommands.Commands);
+            }
+
+            if (batch)
+            {
+                _staticBatches.Submit(_worldCommands.Commands, queue);
+            }
+            else
+            {
+                foreach (var command in _worldCommands.Commands)
+                {
+                    queue.Add(command);
+                }
+            }
+
+            if (debugOnly != true)
+            {
+                _detailRenderer.Submit(Details, queue, _lightmaps, HiddenEditorDetails);
+            }
         }
         finally
         {
@@ -267,8 +306,10 @@ public class World
     private T SpawnObject<T>(T obj, Guid? guid, ObjectSpawnSource? source = null) where T : Object
     {
         obj.Guid = guid is { } id && id != Guid.Empty ? id : Guid.NewGuid();
+        
         obj.SpawnSource = source;
         obj.OwningWorld = this;
+        
         _spawnedObjects.Enqueue(obj);
 
         try
@@ -389,7 +430,11 @@ public class World
         
         _objects.Clear();
         _spawnedObjects.Clear();
+        
         RemovedSaveableObjects.Clear();
+        HiddenEditorObjects.Clear();
+        HiddenEditorDetails.Clear();
+        
         Details.Reset();
         
         _objectsVersion++;
@@ -398,14 +443,36 @@ public class World
         _cachedObjectsArray = null;
 
         List<Exception> errors = [];
+        
         _worldCommands.Clear();
-        try { _staticBatches.Clear(); }
-        catch (Exception error) { errors.Add(error); }
-        try { _detailRenderer.Clear(); }
-        catch (Exception error) { errors.Add(error); }
 
-        try { _lightmaps?.Dispose(); }
-        catch (Exception error) { errors.Add(error); }
+        try
+        {
+            _staticBatches.Clear();
+        }
+        catch (Exception error)
+        {
+            errors.Add(error);
+        }
+
+        try
+        {
+            _detailRenderer.Clear();
+        }
+        catch (Exception error)
+        {
+            errors.Add(error);
+        }
+
+        try
+        {
+            _lightmaps?.Dispose();
+        }
+        catch (Exception error)
+        {
+            errors.Add(error);
+        }
+        
         _lightmaps = null;
 
         foreach (var obj in objects)
@@ -520,13 +587,16 @@ public class World
         }
 
         var objects = replacement.GetAllObjects(includePending: true);
+        
         replacement._staticBatches.Clear();
         replacement._detailRenderer.Clear();
         
         Clear();
         Details.TakeFrom(replacement.Details);
+        
         _lightmapSettings = replacement.LightmapSettings;
         _lightmaps = replacement._lightmaps;
+        
         replacement._lightmaps = null;
         
         replacement._objects.Clear();
@@ -534,11 +604,13 @@ public class World
         replacement._objectsVersion++;
 
         RemovedSaveableObjects.UnionWith(replacement.RemovedSaveableObjects);
+        
         replacement.RemovedSaveableObjects.Clear();
 
         foreach (var obj in objects)
         {
             obj.OwningWorld = this;
+            
             _spawnedObjects.Enqueue(obj);
         }
     }

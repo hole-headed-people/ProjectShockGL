@@ -47,6 +47,9 @@ public sealed class ShaderParameters
         Set(name, new Vector4(value.R, value.G, value.B, value.A));
     }
 
+    public void Set(string name, Texture texture) { ArgumentNullException.ThrowIfNull(texture); Store(name, texture); }
+    public void Set(string name, string textureName) { ArgumentException.ThrowIfNullOrWhiteSpace(textureName); Store(name, textureName); }
+
     public bool Remove(string name)
     {
         return _values.Remove(name);

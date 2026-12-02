@@ -25,6 +25,18 @@ public class ParticleSystemComponent : RenderComponent
     private double _emission;
     
     private bool _playbackSet;
+    private bool _completionPending;
+    private ParticleStopAction _stopAction;
+
+    public ParticleStopAction StopAction
+    {
+        get => _stopAction;
+        set
+        {
+            if (!Enum.IsDefined(value)) throw new ArgumentOutOfRangeException(nameof(StopAction));
+            _stopAction = value;
+        }
+    }
     
     private float _rate = 10;
     private float _lifetime = 3;
@@ -218,6 +230,23 @@ public class ParticleSystemComponent : RenderComponent
         }
     }
 
+    private ParticleInitialDirection _initialDirection;
+    private ParticleRange? _startSpeed;
+    public ParticleInitialDirection InitialDirection
+    {
+        get => _initialDirection;
+        set
+        {
+            if (!Enum.IsDefined(value)) throw new ArgumentOutOfRangeException(nameof(InitialDirection));
+            _initialDirection = value;
+        }
+    }
+    public ParticleRange? StartSpeed
+    {
+        get => _startSpeed;
+        set { value?.Validate(0); _startSpeed = value; }
+    }
+
     // Local emitter direction; owner rotation is applied at birth. Owner scale is ignored.
     public Vector3 Velocity
     {
@@ -315,6 +344,8 @@ public class ParticleSystemComponent : RenderComponent
         Lifetime = asset.Lifetime;
         Size = asset.Size;
         Velocity = asset.Velocity;
+        InitialDirection = asset.InitialDirection;
+        StartSpeed = asset.StartSpeed;
         Acceleration = asset.Acceleration;
         Offset = asset.Offset;
         Color = asset.Color;
@@ -326,6 +357,7 @@ public class ParticleSystemComponent : RenderComponent
         NoiseScrollSpeed=asset.NoiseScrollSpeed;
         EmissionMode=asset.EmissionMode;
         BurstCount=asset.BurstCount;
+        StopAction = asset.StopAction;
         BlendMode = asset.BlendMode;
         RenderOrder = asset.RenderOrder;
         Texture = texture;
@@ -336,6 +368,7 @@ public class ParticleSystemComponent : RenderComponent
     {
         var position = Vector3.Zero;
         var velocity = Velocity;
+        var direction = velocity;
         float Unit() => System.Random.Shared.NextSingle();
         if (Shape == ParticleShape.Box)
         {
@@ -346,9 +379,9 @@ public class ParticleSystemComponent : RenderComponent
             var z = 2 * Unit() - 1;
             var phi = 2 * MathF.PI * Unit();
             var circle = MathF.Sqrt(MathF.Max(0, 1 - z * z));
-            var direction = new Vector3(circle * MathF.Cos(phi), circle * MathF.Sin(phi), z);
+            var sphereDirection = new Vector3(circle * MathF.Cos(phi), circle * MathF.Sin(phi), z);
             var radius = SphereSurface ? Radius : Radius * MathF.Cbrt(Unit());
-            position = direction * radius;
+            position = sphereDirection * radius;
         }
         else if (Shape == ParticleShape.Cone)
         {
@@ -359,7 +392,25 @@ public class ParticleSystemComponent : RenderComponent
             var cos = minCos + (1 - minCos) * Unit();
             var sin = MathF.Sqrt(MathF.Max(0, 1 - cos * cos));
             phi = 2 * MathF.PI * Unit();
-            velocity = new Vector3(MathF.Cos(phi) * sin, MathF.Sin(phi) * sin, -cos) * Velocity.Length();
+            direction = new Vector3(MathF.Cos(phi) * sin, MathF.Sin(phi) * sin, -cos);
+            velocity = direction * Velocity.Length();
+        }
+        if (InitialDirection == ParticleInitialDirection.Outward)
+        {
+            if (position.LengthSquared() > 1e-12f) direction = Vector3.Normalize(position);
+            else
+            {
+                var z = 2 * Unit() - 1;
+                var phi = MathF.Tau * Unit();
+                var circle = MathF.Sqrt(MathF.Max(0, 1 - z * z));
+                direction = new Vector3(circle * MathF.Cos(phi), circle * MathF.Sin(phi), z);
+            }
+            velocity = direction * (StartSpeed?.Sample() ?? Velocity.Length());
+        }
+        else if (StartSpeed is { } speed)
+        {
+            direction = direction.LengthSquared() > 1e-12f ? Vector3.Normalize(direction) : -Vector3.UnitZ;
+            velocity = direction * speed.Sample();
         }
         return (position, velocity);
     }
@@ -385,6 +436,7 @@ public class ParticleSystemComponent : RenderComponent
         _playbackSet = true;
         
         IsPlaying = true;
+        _completionPending = true;
         if (EmissionMode == ParticleEmissionMode.Burst)
         {
             if (Owner == null) throw new InvalidOperationException("Add the particle component to an object before playing a burst.");
@@ -405,6 +457,7 @@ public class ParticleSystemComponent : RenderComponent
     public void Clear()
     {
         _particles.Clear();
+        _completionPending = false;
         _emission = 0;
     }
 
@@ -441,14 +494,20 @@ public class ParticleSystemComponent : RenderComponent
 
         if (EmissionMode == ParticleEmissionMode.Burst)
         {
-            if (_particles.Count == 0) IsPlaying=false;
+            if (_particles.Count == 0)
+            {
+                IsPlaying = false;
+                FinishPlayback();
+            }
             return;
         }
-        if (!IsPlaying || Rate == 0)
+        if (!IsPlaying)
         {
+            if (_particles.Count == 0) FinishPlayback();
             return;
         }
-        
+        if (Rate == 0) return;
+
         var previous = _emission;
         
         var total = previous + Rate * (double)deltaSeconds;
@@ -475,6 +534,15 @@ public class ParticleSystemComponent : RenderComponent
             
             _particles.Add(particle);
         }
+    }
+
+    private void FinishPlayback()
+    {
+        if (!_completionPending) return;
+        _completionPending = false;
+        if (Application.IsEditor) return;
+        if (StopAction == ParticleStopAction.Disable) Owner.SetActive(false);
+        else if (StopAction == ParticleStopAction.Destroy) Owner.Destroy();
     }
 
     private Particle CreateParticle()

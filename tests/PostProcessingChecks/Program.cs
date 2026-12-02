@@ -1143,10 +1143,422 @@ Run("JSON profiles load through Content, cache resources and replace old paramet
     PostProcessSettings.Apply("Default");
 });
 
+Run("Effects mode is neutral by default, grades colors and preserves alpha while leaving UI untouched", () =>
+{
+    var clear = Camera.Active.ClearColor;
+    try
+    {
+        File.WriteAllText(Path.Combine(profiles, "EffectsMode.json"), """
+            { "Mode": "Effects", "Effects": { "ColorAdjustment": { "Enabled": false } } }
+            """);
+        var profile = Content.LoadPostProcessProfile("EffectsMode")!;
+        Check(profile.Mode == PostProcessMode.Effects);
+        Camera.Active.ClearColor = new Color(.25f, .5f, .75f, .4f);
+        PostProcessSettings.Enabled = false;
+        var original = CapturePost(0);
+        PostProcessSettings.Apply(profile);
+        Check(original.SequenceEqual(CapturePost(0)));
+        var effects = PostProcessSettings.Effects;
+        effects.ColorAdjustment.Enabled = true;
+        effects.LiftGammaGain.Enabled = true;
+        Check(original.SequenceEqual(CapturePost(0))); // Neutral enabled settings also preserve the image.
+        effects.LiftGammaGain.Enabled = false;
+        effects.ColorAdjustment.Exposure = 1;
+        var exposed = CapturePost(0);
+        var index = (120 * 640 + 320) * 4;
+        Check(Math.Abs(exposed[index] - original[index] * 2) <= 2 && exposed[index + 1] > 250);
+        Check(exposed[index + 3] == original[index + 3]);
+        effects.ColorAdjustment.Exposure = 0;
+        effects.ColorAdjustment.Contrast = 0;
+        var flat = CapturePost(0);
+        Check(flat[index] is >= 127 and <= 129 && flat[index + 2] is >= 127 and <= 129);
+        effects.ColorAdjustment.Contrast = 1;
+        effects.ColorAdjustment.Saturation = 0;
+        var desaturated = CapturePost(0);
+        Check(desaturated[index] == desaturated[index + 1] && desaturated[index + 1] == desaturated[index + 2]);
+        effects.ColorAdjustment.Saturation = 1;
+        effects.ColorAdjustment.ColorFilter = Color.Red;
+        var filtered = CapturePost(0);
+        Check(filtered[index] == original[index] && filtered[index + 1] == 0 && filtered[index + 2] == 0);
+        effects.ColorAdjustment.Enabled = false;
+        effects.LiftGammaGain.Enabled = true;
+        effects.LiftGammaGain.Lift = new Color(.2f, 0, 0);
+        effects.LiftGammaGain.Gamma = new Color(1, 2, 1);
+        effects.LiftGammaGain.Gain = new Color(1, 1, .5f);
+        var graded = CapturePost(0);
+        Check(Math.Abs(graded[index] / 255f - (.25f + .2f * .75f)) < .01f);
+        Check(Math.Abs(graded[index + 1] / 255f - MathF.Sqrt(.5f)) < .01f);
+        Check(Math.Abs(graded[index + 2] / 255f - .375f) < .01f);
+        Check(graded[index + 3] == original[index + 3]);
+        var withUI = CapturePost(0, overlay: g =>
+        {
+            g.BeginUI(new Vector2(640, 240));
+            g.DrawUIRect(Vector2.Zero, new Vector2(20), Color.Red);
+            g.EndUI();
+        });
+        Check(withUI[(230 * 640 + 5) * 4] == 255 && withUI[(230 * 640 + 5) * 4 + 1] == 0);
+        Check(graphics.Statistics.PostProcessDrawCalls == 1);
+        effects.LiftGammaGain.Enabled = false;
+        Check(original.SequenceEqual(CapturePost(0)));
+        Check(!profile.Effects.ColorAdjustment.Enabled);
+    }
+    finally { Camera.Active.ClearColor = clear; PostProcessSettings.Apply("Default"); }
+});
+
+Run("Typed vignette, grain and aberration update live and reset cleanly when disabled", () =>
+{
+    var clear = Camera.Active.ClearColor;
+    try
+    {
+        PostProcessSettings.Apply(new PostProcessProfile { Mode = PostProcessMode.Effects });
+        Camera.Active.ClearColor = new Color(.5f, .5f, .5f);
+        var original = CapturePost(0);
+        var effects = PostProcessSettings.Effects;
+        effects.Vignette.Enabled = true;
+        effects.Vignette.Intensity = 1;
+        effects.Vignette.Radius = .2f;
+        effects.Vignette.Softness = .2f;
+        effects.Vignette.Color = Color.Red;
+        var vignette = CapturePost(0);
+        Check(vignette[0] == 255 && vignette[1] == 0 && vignette[2] == 0);
+        var center = (120 * 640 + 320) * 4;
+        Check(vignette[center] == original[center] && vignette[center + 1] == original[center + 1]);
+        effects.Vignette.Enabled = false;
+        Check(original.SequenceEqual(CapturePost(0)));
+        effects.Grain.Enabled = true;
+        effects.Grain.Intensity = .4f;
+        effects.Grain.Size = 4;
+        effects.Grain.Speed = 10;
+        var grain = CapturePost(1);
+        Check(!original.SequenceEqual(grain));
+        Check(grain.SequenceEqual(CapturePost(1.01f)) && !grain.SequenceEqual(CapturePost(1.11f)));
+        for (var y = 0; y < 4; y++)
+        for (var x = 0; x < 4; x++) Check(grain[(y * 640 + x) * 4] == grain[0]);
+        effects.Grain.Speed = 0;
+        Check(CapturePost(1).SequenceEqual(CapturePost(10)));
+        effects.Grain.Enabled = false;
+        Check(original.SequenceEqual(CapturePost(0)));
+        Camera.Active.ClearColor = Color.Black;
+        var split = CapturePost(0, DrawSplit);
+        effects.ChromaticAberration.Enabled = true;
+        effects.ChromaticAberration.Intensity = 12;
+        var aberration = CapturePost(0, DrawSplit);
+        Check(!split.SequenceEqual(aberration));
+        Check(Enumerable.Range(0, 640 * 240).Any(i => aberration[i * 4] != aberration[i * 4 + 2]));
+        effects.ChromaticAberration.Enabled = false;
+        Check(split.SequenceEqual(CapturePost(0, DrawSplit)));
+        // A stable snapshot is used throughout each world pass.
+        effects.ColorAdjustment.Enabled = true;
+        effects.ColorAdjustment.ColorFilter = Color.Red;
+        graphics.BeginDraw(Camera.Active);
+        graphics.BeginWorld();
+        DrawSplit(graphics);
+        effects.ColorAdjustment.ColorFilter = Color.Green;
+        graphics.EndWorld();
+        Check(Pixel(320, 120)[0] > 250 && Pixel(320, 120)[1] == 0);
+        CapturePost(0, DrawSplit);
+        Check(Pixel(320, 120)[0] == 0 && Pixel(320, 120)[1] > 250);
+        effects.ColorAdjustment.Exposure = float.NaN;
+        effects.ColorAdjustment.Contrast = float.PositiveInfinity;
+        effects.LiftGammaGain.Enabled = true;
+        effects.LiftGammaGain.Gamma = Color.Black;
+        CapturePost(0, DrawSplit);
+        Near(ReadUniform("uExposure")[0], 0);
+        Near(ReadUniform("uContrast")[0], 1);
+    }
+    finally { Camera.Active.ClearColor = clear; PostProcessSettings.Apply("Default"); }
+});
+
+Run("Bloom extracts bright pixels, spreads colored light, responds live and preserves alpha and UI", () =>
+{
+    var clear = Camera.Active.ClearColor;
+    try
+    {
+        Camera.Active.ClearColor = new Color(0, 0, 0, .4f);
+        PostProcessSettings.Apply(new PostProcessProfile { Mode = PostProcessMode.Effects });
+        void Bright(Graphics g) => g.DrawQuad(new Vector3(0, 0, -2), Quaternion.Identity,
+            new Vector2(.5f), Content.GetWhitePixel(), Color.White);
+        var original = CapturePost(0, Bright);
+        Check(graphics.Statistics.PostProcessDrawCalls == 1);
+        var bloom = PostProcessSettings.Effects.Bloom;
+        bloom.Enabled = true;
+        bloom.Intensity = 1;
+        bloom.Threshold = .5f;
+        bloom.Radius = 4;
+        var glowing = CapturePost(0, Bright);
+        var halo = (120 * 640 + 338) * 4;
+        Check(original[halo] == 0 && glowing[halo] > 0);
+        Check(glowing[halo] == glowing[halo + 1] && glowing[halo + 1] == glowing[halo + 2]);
+        for (var i = 3; i < glowing.Length; i += 4) Check(glowing[i] == original[i]);
+        Check(graphics.Statistics.PostProcessDrawCalls == 4);
+        var near = glowing[halo];
+        bloom.Intensity = 2;
+        var stronger = CapturePost(0, Bright);
+        Check(stronger[halo] > near && Math.Abs(stronger[halo] - near * 2) <= 2);
+        bloom.Threshold = 1;
+        Check(original.SequenceEqual(CapturePost(0, Bright)));
+        bloom.Threshold = .5f;
+        bloom.Intensity = 1;
+        bloom.Radius = 1;
+        Check(CapturePost(0, Bright)[halo] < near);
+        bloom.Radius = 0;
+        Check(CapturePost(0, Bright)[halo] == 0);
+        bloom.Radius = 4;
+        bloom.Enabled = false;
+        Check(original.SequenceEqual(CapturePost(0, Bright)) && graphics.Statistics.PostProcessDrawCalls == 1);
+        bloom.Enabled = true;
+        bloom.Intensity = 0;
+        Check(original.SequenceEqual(CapturePost(0, Bright)) && graphics.Statistics.PostProcessDrawCalls == 1);
+        bloom.Intensity = 1;
+        void RedLight(Graphics g) => g.DrawQuad(new Vector3(0, 0, -2), Quaternion.Identity,
+            new Vector2(.5f), Content.GetWhitePixel(), Color.Red);
+        var red = CapturePost(0, RedLight);
+        Check(red[halo] > 0 && red[halo + 1] == 0 && red[halo + 2] == 0);
+        CapturePost(0, Bright, g =>
+        {
+            g.BeginUI(new Vector2(640, 240));
+            g.DrawUIRect(new Vector2(330, 110), new Vector2(20), Color.Green);
+            g.EndUI();
+        });
+        Check(Pixel(338, 120)[0] == 0 && Pixel(338, 120)[1] == 255);
+        // Changes made after BeginWorld must not alter the already captured frame settings.
+        bloom.Threshold = 1;
+        graphics.BeginDraw(Camera.Active);
+        graphics.BeginWorld();
+        Bright(graphics);
+        bloom.Threshold = 0;
+        graphics.EndWorld();
+        Check(Pixel(338, 120)[0] == 0);
+        CapturePost(0, Bright);
+        Check(Pixel(338, 120)[0] > 0);
+        bloom.Intensity = float.NaN;
+        Check(original.SequenceEqual(CapturePost(0, Bright)) && graphics.Statistics.PostProcessDrawCalls == 1);
+        PostProcessSettings.Apply("Default");
+        var legacy = CapturePost(0, Bright);
+        PostProcessSettings.Effects.Bloom.Enabled = true;
+        PostProcessSettings.Effects.Bloom.Intensity = 5;
+        Check(legacy.SequenceEqual(CapturePost(0, Bright)) && graphics.Statistics.PostProcessDrawCalls == 1);
+    }
+    finally { Camera.Active.ClearColor = clear; PostProcessSettings.Apply("Default"); }
+});
+
+Run("Bloom restores framebuffer, texture units, viewport and render state and releases resized targets", () =>
+{
+    var clear = Camera.Active.ClearColor;
+    try
+    {
+        Camera.Active.ClearColor = Color.Black;
+        PostProcessSettings.Apply(new PostProcessProfile { Mode = PostProcessMode.Effects });
+        var bloom = PostProcessSettings.Effects.Bloom;
+        bloom.Enabled = true;
+        bloom.Intensity = 1;
+        bloom.Threshold = .5f;
+        CapturePost(0, DrawSplit);
+        var bloomRenderer = processor.GetType().GetField("_bloom", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(processor)!;
+        uint[] Resources(string name) => ((uint[])bloomRenderer.GetType().GetField(name,
+            BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(bloomRenderer)!).Where(handle => handle != 0).ToArray();
+        var textures = Resources("_textures");
+        var framebuffers = Resources("_framebuffers");
+        Check(textures.All(gl.IsTexture) && framebuffers.All(gl.IsFramebuffer));
+        graphics.BeginDraw(Camera.Active);
+        graphics.BeginWorld();
+        DrawSplit(graphics);
+        gl.ActiveTexture(TextureUnit.Texture1);
+        gl.BindTexture(TextureTarget.Texture2D, Content.GetWhitePixel().Handle);
+        gl.ActiveTexture(TextureUnit.Texture3);
+        gl.Enable(EnableCap.ScissorTest);
+        gl.Scissor(0, 0, 1, 1);
+        gl.Enable(EnableCap.Blend);
+        gl.Enable(EnableCap.DepthTest);
+        gl.Enable(EnableCap.CullFace);
+        var program = gl.GetInteger(GetPName.CurrentProgram);
+        var vao = gl.GetInteger(GetPName.VertexArrayBinding);
+        graphics.EndWorld();
+        Check(gl.GetInteger(GetPName.ActiveTexture) == (int)TextureUnit.Texture3);
+        Check(gl.GetInteger(GetPName.DrawFramebufferBinding) == 0 && gl.GetInteger(GetPName.ReadFramebufferBinding) == 0);
+        Check(gl.GetInteger(GetPName.CurrentProgram) == program && gl.GetInteger(GetPName.VertexArrayBinding) == vao);
+        Check(gl.IsEnabled(EnableCap.ScissorTest) && gl.IsEnabled(EnableCap.Blend) &&
+            gl.IsEnabled(EnableCap.DepthTest) && gl.IsEnabled(EnableCap.CullFace));
+        gl.ActiveTexture(TextureUnit.Texture1);
+        Check(gl.GetInteger(GetPName.TextureBinding2D) == Content.GetWhitePixel().Handle);
+        gl.ActiveTexture(TextureUnit.Texture0);
+        gl.Disable(EnableCap.ScissorTest);
+        Check(Pixel(320, 120)[0] > 250); // The one-pixel scissor did not clip the postprocessing passes.
+        var viewport = new int[4];
+        gl.GetInteger(GetPName.Viewport, viewport.AsSpan());
+        Check(viewport.SequenceEqual(new[] { 0, 0, 640, 240 }));
+        CapturePost(0, DrawSplit, width: 640, height: 240);
+        Check(Resources("_textures").SequenceEqual(textures)); // Reuse at the same resolution.
+        bloom.Radius = 20;
+        CapturePost(0, DrawSplit);
+        var expandedTextures = Resources("_textures");
+        var expandedFrames = Resources("_framebuffers");
+        Check(expandedTextures.Length > textures.Length && textures.All(expandedTextures.Contains));
+        Check(graphics.Statistics.PostProcessDrawCalls == 5);
+        bloom.Radius = 1;
+        CapturePost(0, DrawSplit);
+        Check(Resources("_textures").SequenceEqual(expandedTextures));
+        textures = expandedTextures;
+        framebuffers = expandedFrames;
+        renderer.OnResize(320, 120);
+        void DrawResized()
+        {
+            graphics.BeginDraw(Camera.Active);
+            gl.Viewport(0, 0, 320, 120);
+            graphics.BeginWorld();
+            DrawSplit(graphics);
+            graphics.EndWorld();
+        }
+        DrawResized();
+        Check(textures.All(handle => !gl.IsTexture(handle)) && framebuffers.All(handle => !gl.IsFramebuffer(handle)));
+        var resizedTextures = Resources("_textures");
+        var resizedFrames = Resources("_framebuffers");
+        bloomRenderer.GetType().GetMethod("Dispose")!.Invoke(bloomRenderer, null);
+        bloomRenderer.GetType().GetMethod("Dispose")!.Invoke(bloomRenderer, null);
+        Check(resizedTextures.All(handle => !gl.IsTexture(handle)) && resizedFrames.All(handle => !gl.IsFramebuffer(handle)));
+        DrawResized();
+        Check(Resources("_textures").All(gl.IsTexture)); // Recreate after releasing the targets.
+    }
+    finally
+    {
+        gl.ActiveTexture(TextureUnit.Texture0);
+        gl.Disable(EnableCap.ScissorTest);
+        renderer.OnResize(640, 240);
+        gl.Viewport(0, 0, 640, 240);
+        Camera.Active.ClearColor = clear;
+        PostProcessSettings.Apply("Default");
+    }
+});
+
+Run("Bloom follows ResolutionScale and leaves UI at full resolution", () =>
+{
+    var settingsPath = Path.Combine(AppContext.BaseDirectory, "DefaultSettings.ini");
+    var settings = File.ReadAllText(settingsPath);
+    var clear = Camera.Active.ClearColor;
+    try
+    {
+        File.WriteAllText(settingsPath, settings + "\n[Rendering]\nResolutionScale=0.5\nResolutionFilter=Linear\n");
+        Settings.Initialize();
+        File.WriteAllText(Path.Combine(profiles, "BloomProfile.json"), """
+            { "Mode":"Effects", "Effects": { "Bloom":
+                { "Enabled":true, "Threshold":0.5, "Intensity":1, "Radius":4 } } }
+            """);
+        PostProcessSettings.Apply("BloomProfile");
+        using var scaledRenderer = new Renderer(gl, 640, 240);
+        var scaled = new Graphics(scaledRenderer);
+        Camera.Active.ClearColor = Color.Black;
+        gl.Viewport(0, 0, 640, 240);
+        scaled.BeginDraw(Camera.Active);
+        scaled.BeginWorld();
+        scaled.DrawQuad(new Vector3(0, 0, -2), Quaternion.Identity, new Vector2(.5f),
+            Content.GetWhitePixel(), Color.White);
+        scaled.EndWorld();
+        Check(Pixel(338, 120)[0] > 0);
+        Check(scaled.Statistics.PostProcessDrawCalls == 4);
+        var post = typeof(Renderer).GetField("_postProcessor", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(scaledRenderer)!;
+        var bloom = post.GetType().GetField("_bloom", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(post)!;
+        Check((int)bloom.GetType().GetField("_width", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(bloom)! == 320);
+        Check((int)bloom.GetType().GetField("_height", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(bloom)! == 120);
+        scaled.BeginUI(new Vector2(640, 240));
+        scaled.DrawUIRect(new Vector2(10, 10), Vector2.One, Color.Green);
+        scaled.EndUI();
+        Check(Pixel(10, 229)[1] == 255 && Pixel(11, 229)[1] == 0);
+        scaled.EndDraw();
+    }
+    finally
+    {
+        File.WriteAllText(settingsPath, settings);
+        Settings.Initialize();
+        Camera.Active.ClearColor = clear;
+        PostProcessSettings.Apply("Default");
+    }
+});
+
+Run("Temporary post processing previews restore the complete active state after changes and errors", () =>
+{
+    PostProcessSettings.Apply("Default");
+    PostProcessSettings.Parameters.Set("uVignetteStrength", .8f);
+    var previousEffects = PostProcessSettings.Effects;
+    var previousShader = PostProcessSettings.Shader;
+    var before = CapturePost(0, DrawSplit);
+    var preview = PostProcessSettings.BeginPreview(new PostProcessProfile { Mode = PostProcessMode.Effects });
+    try
+    {
+        PostProcessSettings.Effects.ColorAdjustment.Enabled = true;
+        PostProcessSettings.Effects.ColorAdjustment.ColorFilter = Color.Green;
+        Check(!before.SequenceEqual(CapturePost(0, DrawSplit)));
+        PostProcessSettings.Apply(new PostProcessProfile { Mode = PostProcessMode.Effects });
+        PostProcessSettings.Enabled = false;
+        throw new InvalidOperationException("Preview test");
+    }
+    catch (InvalidOperationException) { }
+    finally { preview.Dispose(); preview.Dispose(); }
+    Check(PostProcessSettings.Enabled && PostProcessSettings.Mode == PostProcessMode.Shader);
+    Check(ReferenceEquals(previousShader, PostProcessSettings.Shader) && ReferenceEquals(previousEffects, PostProcessSettings.Effects));
+    Check(before.SequenceEqual(CapturePost(0, DrawSplit)));
+    try { PostProcessSettings.BeginPreview(new PostProcessProfile { FragmentShader = "MissingShader" }); Check(false); }
+    catch (FileNotFoundException) { }
+    Check(ReferenceEquals(previousShader, PostProcessSettings.Shader) && before.SequenceEqual(CapturePost(0, DrawSplit)));
+    PostProcessSettings.Apply("Default");
+});
+
+Run("Typed effects load, roundtrip and remain independent from cached profiles and previous runtime state", () =>
+{
+    var source = new PostProcessProfile();
+    source.Effects.ColorAdjustment.Enabled = true;
+    source.Effects.ColorAdjustment.Exposure = 2;
+    source.Effects.ColorAdjustment.ColorFilter = new Color(.2f, .4f, .6f);
+    source.Effects.Vignette.Intensity = .7f;
+    source.Effects.Grain.Size = 3;
+    source.Effects.ChromaticAberration.Intensity = 2;
+    source.Effects.Bloom.Threshold = 4;
+    source.Effects.LiftGammaGain.Gamma = new Color(.8f, .9f, 1);
+    File.WriteAllText(Path.Combine(profiles, "TypedEffects.json"),
+        Newtonsoft.Json.JsonConvert.SerializeObject(source, ProjectShockGL.Tools.JsonHelper.GetSettings()));
+    var loaded = Content.LoadPostProcessProfile("TypedEffects")!;
+    Near(loaded.Effects.ColorAdjustment.Exposure, 2);
+    Near(loaded.Effects.ColorAdjustment.ColorFilter.G, .4f);
+    Near(loaded.Effects.LiftGammaGain.Gamma.R, .8f);
+    PostProcessSettings.Apply(loaded);
+    var active = PostProcessSettings.Effects;
+    Check(!ReferenceEquals(active, loaded.Effects));
+    Check(!ReferenceEquals(active.ColorAdjustment, loaded.Effects.ColorAdjustment));
+    Check(!ReferenceEquals(active.Vignette, loaded.Effects.Vignette));
+    Check(!ReferenceEquals(active.Grain, loaded.Effects.Grain));
+    Check(!ReferenceEquals(active.ChromaticAberration, loaded.Effects.ChromaticAberration));
+    Check(!ReferenceEquals(active.Bloom, loaded.Effects.Bloom));
+    Check(!ReferenceEquals(active.LiftGammaGain, loaded.Effects.LiftGammaGain));
+    active.Vignette.Enabled = true;
+    active.Vignette.Intensity = .1f;
+    active.Bloom.Threshold = 9;
+    Check(!loaded.Effects.Vignette.Enabled);
+    Near(loaded.Effects.Vignette.Intensity, .7f);
+    Near(loaded.Effects.Bloom.Threshold, 4);
+    loaded.Effects.Grain.Size = 6;
+    Near(active.Grain.Size, 3);
+    PostProcessSettings.Apply("TypedEffects");
+    Check(!ReferenceEquals(active, PostProcessSettings.Effects));
+    Near(PostProcessSettings.Effects.Vignette.Intensity, .7f);
+    Near(PostProcessSettings.Effects.Grain.Size, 6);
+    var beforeFailure = PostProcessSettings.Effects;
+    try { PostProcessSettings.Apply(new PostProcessProfile { Effects = null! }); Check(false); }
+    catch (InvalidDataException) { }
+    Check(ReferenceEquals(beforeFailure, PostProcessSettings.Effects));
+    PostProcessSettings.Reset();
+    Check(!PostProcessSettings.Enabled && !PostProcessSettings.Effects.ColorAdjustment.Enabled);
+    Near(PostProcessSettings.Effects.ColorAdjustment.Contrast, 1);
+    Near(PostProcessSettings.Effects.ColorAdjustment.Saturation, 1);
+    Near(PostProcessSettings.Effects.Grain.Size, 1);
+    PostProcessSettings.Apply("Default");
+    Check(!PostProcessSettings.Effects.Vignette.Enabled);
+});
+
 Run("Malformed profile JSON reports its file and never enters the Content cache", () =>
 {
     foreach (var (name, json) in new[] {
         ("Empty", ""), ("Array", "[]"), ("Null", "null"),
+        ("NullEffects", "{\"Effects\":null}"),
+        ("NullVignette", "{\"Effects\":{\"Vignette\":null}}"),
         ("BadParameters", "{\"Parameters\":null}"),
         ("BadShader", "{\"FragmentShader\":\" \"}"),
         ("Typo", "{\"Parametrs\":{}}"),

@@ -28,6 +28,8 @@ public static class Content
     private static readonly Dictionary<string, AudioClip> AudioClips = new();
     private static readonly Dictionary<string, TextureAtlas> TextureAtlases = new();
     private static readonly Dictionary<(string Name, int Size), Font> Fonts = new();
+    private static readonly Dictionary<string, ShaderAsset> ShaderAssets = new();
+    private static readonly Dictionary<(ShaderAsset Asset, bool Instanced), ShaderProgram> AssetPrograms = new();
     private static readonly Dictionary<string, Shader> Shaders = new();
     private static readonly Dictionary<(string Vertex, string Fragment), ShaderProgram> Programs = new();
     private static readonly Dictionary<string, Mesh> Meshes = new();
@@ -252,7 +254,74 @@ public static class Content
             throw;
         }
     }
-    
+
+    public static ShaderAsset LoadShaderAsset(string name, bool reload = false)
+    {
+        DetailAsset.ValidateReference(name, "ShaderAsset");
+
+        if (name.EndsWith(".shader", StringComparison.OrdinalIgnoreCase))
+        {
+            name = name[..^7];
+        }
+
+        if (!reload && ShaderAssets.TryGetValue(name, out var cached))
+        {
+            return cached;
+        }
+        
+        try
+        {
+            var asset = ShaderAsset.Read(System.IO.Path.Combine(Path, "Shaders", name + ".shader"));
+            
+            ShaderAssets[name] = asset;
+            return asset;
+        }
+        catch (Exception error)
+        {
+            Log.PrintError($"LoadShaderAsset failed for '{name}'.", error);
+            throw;
+        }
+    }
+
+    internal static ShaderProgram GetShaderAssetProgram(ShaderAsset asset, bool instanced = false)
+    {
+        if (!_isInitialized)
+        {
+            throw new InvalidOperationException("Initialize Content before compiling ShaderAsset.");
+        }
+
+        if (AssetPrograms.TryGetValue((asset, instanced), out var cached) && cached.Handle != 0)
+        {
+            return cached;
+        }
+        
+        var program = CompileShaderAsset(asset, instanced);
+        AssetPrograms[(asset, instanced)] = program;
+        
+        return program;
+    }
+
+    // The caller owns this program; editor previews must not accumulate in the Content cache.
+    internal static ShaderProgram CompileShaderAsset(ShaderAsset asset, bool instanced = false)
+    {
+        if (!_isInitialized) throw new InvalidOperationException("Initialize Content before compiling ShaderAsset.");
+        var snapshot = ShaderAsset.Parse(asset.ToSource());
+        
+        var prefix = instanced ? "Instanced" : "";
+        
+        var sources = ShaderAssetGenerator.Generate(snapshot,
+            File.ReadAllText(System.IO.Path.Combine(Path, "Shaders", prefix + snapshot.Surface + ".vert")),
+            File.ReadAllText(System.IO.Path.Combine(Path, "Shaders", snapshot.Surface + ".frag")), instanced);
+        
+        using var vertex = new Shader(_gl, ShaderType.VertexShader, sources.VertexSource);
+        using var fragment = new Shader(_gl, ShaderType.FragmentShader, sources.FragmentSource);
+        
+        var program = new ShaderProgram(_gl, vertex, fragment);
+        program.AssetBinding = new ShaderAssetBinding(snapshot, sources.ParameterUniforms);
+        
+        return program;
+    }
+
     public static ShaderProgram LoadShaderProgram(string vertexName, string? fragmentName = null)
     {
         fragmentName ??= vertexName;
@@ -277,52 +346,29 @@ public static class Content
         return program;
     }
 
-    public static PostProcessProfile? LoadPostProcessProfile(string name)
+    public static PostProcessProfile? LoadPostProcessProfile(string name, bool reload = false)
     {
         try
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(name);
-
-            if (PostProcessProfiles.TryGetValue(name, out var cached))
+            
+            if (!reload && PostProcessProfiles.TryGetValue(name, out var cached))
             {
                 return cached;
             }
-        
+            
             var path = System.IO.Path.Combine(Path, "PostProcessProfiles", name + ".json");
-
+            
             if (!File.Exists(path))
             {
                 Log.PrintWarning($"Resource not found: {path}");
                 return null;
             }
-        
-            try
-            {
-                var json = JObject.Parse(File.ReadAllText(path), new JsonLoadSettings
-                {
-                    DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error
-                });
             
-                var profile = json.ToObject<PostProcessProfile>(JsonSerializer.Create(new JsonSerializerSettings
-                {
-                    MissingMemberHandling = MissingMemberHandling.Error,
-                    DateParseHandling = DateParseHandling.None
-                })) ?? throw new InvalidDataException("The profile is empty.");
-
-                if (string.IsNullOrWhiteSpace(profile.VertexShader) || string.IsNullOrWhiteSpace(profile.FragmentShader) ||
-                    profile.Parameters == null)
-                {
-                    throw new InvalidDataException("The profile needs shader names and a Parameters dictionary.");
-                }
+            var profile = PostProcessProfile.Read(path);
+            PostProcessProfiles[name] = profile;
             
-                PostProcessProfiles.Add(name, profile);
-            
-                return profile;
-            }
-            catch (Exception error) when (error is JsonException or InvalidDataException)
-            {
-                throw new InvalidDataException($"Cannot load postprocess profile '{path}': {error.Message}", error);
-            }
+            return profile;
         }
         catch (Exception error)
         {
@@ -887,7 +933,7 @@ public static class Content
             .ToArray();
     }
     
-    public static UI.UIAsset LoadUI(string name)
+    public static UI.UIAsset LoadWidgetAsset(string name)
     {
         var path = GetUIPath(name);
         
@@ -910,12 +956,12 @@ public static class Content
         }
     }
 
-    public static void SaveUI(string name, UI.Widget root)
+    public static void SaveWidgetAsset(string name, UI.Widget root)
     {
-        SaveUI(name, UI.UIAsset.Capture(root));
+        SaveWidgetAsset(name, UI.UIAsset.Capture(root));
     }
 
-    public static void SaveUI(string name, UI.UIAsset data)
+    public static void SaveWidgetAsset(string name, UI.UIAsset data)
     {
         ArgumentNullException.ThrowIfNull(data);
         
@@ -1016,9 +1062,11 @@ public static class Content
         
         var resources = Fonts.Values.Cast<IDisposable>()
             .Concat(AudioClips.Values).Concat(TextureAtlases.Values)
-            .Concat(Programs.Values).Concat(Shaders.Values).Concat(Textures.Values).Concat(Meshes.Values).ToList();
+            .Concat(AssetPrograms.Values).Concat(Programs.Values).Concat(Shaders.Values).Concat(Textures.Values).Concat(Meshes.Values).ToList();
         
         Programs.Clear();
+        AssetPrograms.Clear();
+        ShaderAssets.Clear();
 
         if (_whiteTexture != null)
         {
@@ -1051,6 +1099,7 @@ public static class Content
 
         Cleanup.Run(resources.Distinct().Select<IDisposable, Action>(resource => resource.Dispose).ToArray());
     }
+    
     internal static Mesh CreateMesh(float[] vertices, uint[] indices)
     {
         return new Mesh(_gl, vertices, indices);
