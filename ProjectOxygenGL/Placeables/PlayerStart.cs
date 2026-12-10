@@ -15,22 +15,18 @@ public sealed class PlayerStart : Entity
 {
     [Editable] public int Index { get; set; }
     [Editable] public int Priority { get; set; }
-    
-    public override void Create()
-    {
-        base.Create();
 
-        if (Application.IsEditor)
-        {
-            var arrowComponent = AddComponent<MeshComponent>();
+    public override void DebugRender(DebugDraw draw)
+    {
+        base.DebugRender(draw);
+        
+        var origin = Transform.Position;
             
-            arrowComponent.Mesh = Content.LoadMesh("Arrow");
-            arrowComponent.Texture = Content.GetWhitePixel();
-            arrowComponent.Color = Color.Blue;
-            arrowComponent.Scale = 0.2f;
-            arrowComponent.UseParentScale = false;
-            arrowComponent.LocalRotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI);
-        }
+        var forward = Transform.Forward;
+        var right = Transform.Right;
+        var up = Transform.Up;
+        
+        draw.Arrow(origin, forward, right, up, Color.Blue);
     }
 
     public override (Vector3 min, Vector3 max) GetLocalBounds()

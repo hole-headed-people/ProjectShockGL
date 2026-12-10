@@ -44,6 +44,19 @@ public sealed class DebugDraw
         }
     }
 
+    public void Arrow(Vector3 origin, Vector3 forward, Vector3 right, Vector3 up, Color color, bool ignoreDepth = false, float thickness = 0.025f)
+    {
+        var tip = origin + forward * 2f;
+        var head = tip - forward * 0.45f;
+            
+        Line(origin, tip, color, ignoreDepth, thickness);
+        Line(tip, head + right * 0.22f, color, ignoreDepth, thickness);
+        Line(tip, head - right * 0.22f, color, ignoreDepth, thickness);
+        Line(tip, head + up * 0.22f, color, ignoreDepth, thickness);
+        Line(tip, head - up * 0.22f, color, ignoreDepth, thickness);
+
+    }
+
     public void Billboard(Vector3 position, Vector2 size, Texture texture, Color color, bool ignoreDepth = false)
     {
         _graphics.DrawBillboard(position, size, texture, color, ignoreDepth: ignoreDepth, ignoreFog: true);

@@ -78,6 +78,7 @@ public class Light : Entity
         set
         {
             ValidateAngle(value, 0, nameof(InnerAngle));
+            
             _innerAngle = value;
             _outerAngle = MathF.Max(_outerAngle, value);
         }
@@ -208,14 +209,7 @@ public class Light : Entity
             var right = Transform.Right;
             var up = Transform.Up;
             
-            var tip = origin + forward * 2f;
-            var head = tip - forward * 0.45f;
-            
-            draw.Line(origin, tip, DebugColor.Yellow, ignoreDepth: true, thickness: 0.025f);
-            draw.Line(tip, head + right * 0.22f, DebugColor.Yellow, ignoreDepth: true, thickness: 0.025f);
-            draw.Line(tip, head - right * 0.22f, DebugColor.Yellow, ignoreDepth: true, thickness: 0.025f);
-            draw.Line(tip, head + up * 0.22f, DebugColor.Yellow, ignoreDepth: true, thickness: 0.025f);
-            draw.Line(tip, head - up * 0.22f, DebugColor.Yellow, ignoreDepth: true, thickness: 0.025f);
+            draw.Arrow(origin, forward, right, up, DebugColor.Yellow, true);
             
             return;
         }

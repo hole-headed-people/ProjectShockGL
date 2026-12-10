@@ -7,7 +7,6 @@ namespace ProjectOxygenGL.Placeables;
 [OutputEvent("OnInteract")]
 public class TestInteractive : Interactive
 {
-    
     public override void Create()
     {
         base.Create();
@@ -21,9 +20,14 @@ public class TestInteractive : Interactive
         mesh.Texture = Content.LoadTexture("Default");
         mesh.Lit = true;
         
-        mesh.Shader = Content.LoadShaderProgram("Lit", "SimplePBR");
-        mesh.ShaderParameters.Set("uRoughness", 0.4f);
-        mesh.ShaderParameters.Set("uMetallic", 0.0f);
+        //mesh.Shader = Content.LoadShaderProgram("Lit", "SimplePBR");
+        //mesh.ShaderParameters.Set("uRoughness", 0.4f);
+        //mesh.ShaderParameters.Set("uMetallic", 0.0f);
+        
+        mesh.ShaderAsset = Content.LoadShaderAsset("TestShader");
+        
+        mesh.ShaderParameters.Set("MainTexture", Content.LoadTexture("Default") ?? Content.GetWhitePixel());
+        mesh.ShaderParameters.Set("TopTexture", Content.LoadTexture("Environment/Concrete1") ?? Content.GetWhitePixel());
     }
 
     public override void Interact(Character character)

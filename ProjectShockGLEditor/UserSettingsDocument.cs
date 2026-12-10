@@ -25,54 +25,70 @@ public sealed class UserSettingsDocument
         _saved = Snapshot();
     }
 
-    private string Snapshot() => new JObject
+    private string Snapshot()
     {
-        ["Options"] = new JArray(Options.Select(option => new JObject
+        return new JObject
         {
-            ["Name"] = option.Name,
-            ["Type"] = option.Type.ToString(),
-            ["DefaultValue"] = JToken.FromObject(option.DefaultValue)
-        }))
-    }.ToString(Formatting.Indented);
+            ["Options"] = new JArray(Options.Select(option => new JObject
+            {
+                ["Name"] = option.Name,
+                ["Type"] = option.Type.ToString(),
+                ["DefaultValue"] = JToken.FromObject(option.DefaultValue)
+            }))
+        }.ToString(Formatting.Indented);
+    }
 
     public void New()
     {
         Options = [];
         FilePath = null;
+        
         _saved = Snapshot();
     }
 
     private string CheckedPath(string path)
     {
         path = Path.GetFullPath(path);
+
         if (!path.StartsWith(DirectoryPath.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar,
                 StringComparison.OrdinalIgnoreCase) ||
             !Path.GetExtension(path).Equals(".json", StringComparison.OrdinalIgnoreCase))
+        {
             throw new InvalidDataException("Choose a JSON file inside Content.");
+        }
+        
         return path;
     }
 
     public void Open(string path)
     {
         path = CheckedPath(path);
+        
         var profile = UserSettingsProfile.Read(path);
+        
         var options = profile.Options.Values.Select(option => new UserSettingsDefaultOption
         {
             Name = option.Name,
             Type = option.Type,
             DefaultValue = option.DefaultValue
         }).ToList();
+        
         Options = options;
         FilePath = path;
+        
         _saved = Snapshot();
     }
 
     public void Save(string path)
     {
         path = CheckedPath(path);
+        
         var text = Snapshot();
+        
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        
         try
         {
             File.WriteAllText(temporary, text);
@@ -81,9 +97,14 @@ public sealed class UserSettingsDocument
         }
         finally
         {
-            if (File.Exists(temporary)) File.Delete(temporary);
+            if (File.Exists(temporary))
+            {
+                File.Delete(temporary);
+            }
         }
+        
         FilePath = path;
+        
         _saved = text;
     }
 }

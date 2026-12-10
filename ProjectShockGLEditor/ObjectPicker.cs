@@ -6,11 +6,15 @@ namespace ProjectShockGLEditor;
 public static class ObjectPicker
 {
     private const float CycleTolerance = 5f;
+    
     private static Vector2 _cyclePosition;
     private static Vector2 _cycleScreenSize;
+    
     private static Matrix4x4 _cycleViewProjection;
+    
     private static (Guid Id, bool Detail)[] _cycleCandidates = [];
     private static (Guid Id, bool Detail)? _lastPicked;
+    
     private static int _cycleIndex;
 
     public static void PickAt(Vector2 mousePos, Vector2 screenSize, bool additive = false)
@@ -91,6 +95,7 @@ public static class ObjectPicker
             }
 
             var (min, max) = obj.GetWorldBounds();
+            
             if (RayAabb(rayOrigin, rayDir, maxDist, min, max, out var distance))
             {
                 hits.Add((EditorSelectionTarget.ForObject(obj), distance));
@@ -98,11 +103,18 @@ public static class ObjectPicker
         }
 
         var world = ProjectShockGL.Core.Game.Instance.World;
+        
         foreach (var detail in world.Details)
         {
             var target = EditorSelectionTarget.ForDetail(world, detail.Id);
-            if (!target.IsEditorVisible) continue;
+
+            if (!target.IsEditorVisible)
+            {
+                continue;
+            }
+            
             var (min, max) = target.GetWorldBounds();
+            
             if (RayAabb(rayOrigin, rayDir, maxDist, min, max, out var distance))
             {
                 hits.Add((target, distance));
@@ -112,6 +124,7 @@ public static class ObjectPicker
         // OrderBy keeps world order for equal distances, so overlapping bounds cycle predictably.
         return hits.OrderBy(hit => hit.Distance).Select(hit => hit.Object).ToArray();
     }
+    
     private static bool RayAabb(Vector3 origin, Vector3 dir, float maxDist,
         Vector3 min, Vector3 max, out float distance)
     {
