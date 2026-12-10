@@ -19,7 +19,9 @@ public static class LightmapBakeWindow
     
     private static int _levelVersion;
     private static string? _error;
+    
     private static LightmapCleanupReport? _cleanupReport;
+    
     private static string? _cleanupError;
     public static bool Open {get;set;}
 
@@ -87,7 +89,13 @@ public static class LightmapBakeWindow
             detail.Remove("EditorGroups");
         }
 
-        json["Environment"] = JToken.FromObject(ProjectShockGL.Environment.AmbientColor,
+        json["Environment"] = JToken.FromObject(new
+        {
+            ProjectShockGL.Environment.AmbientColor,
+            ProjectShockGL.Environment.SkyLightingEnabled,
+            ProjectShockGL.Environment.SkyLightingIntensity,
+            ProjectShockGL.Environment.SkyColor
+        },
             JsonSerializer.Create(JsonHelper.GetSettings()));
         
         return json.ToString(Formatting.None);

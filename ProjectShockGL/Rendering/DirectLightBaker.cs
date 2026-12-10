@@ -31,6 +31,7 @@ public sealed class DirectLightBakeInput
 {
     public LightmapGeometry Geometry { get; }
     public Vector3 Ambient { get; }
+    public Vector3 SkyLighting { get; }
     public IReadOnlyList<BakedLightSource> Lights { get; }
     
     internal LightmapTriangle[] Triangles { get; }
@@ -38,10 +39,11 @@ public sealed class DirectLightBakeInput
     internal LightmapAlbedo?[] Albedo { get; }
 
     internal DirectLightBakeInput(LightmapGeometry geometry, Vector3 ambient, BakedLightSource[] lights,
-        LightmapTriangle[] triangles, LightmapAlpha?[] alpha, LightmapAlbedo?[] albedo)
+        LightmapTriangle[] triangles, LightmapAlpha?[] alpha, LightmapAlbedo?[] albedo, Vector3 skyLighting)
     {
         Geometry = geometry;
         Ambient = ambient;
+        SkyLighting = skyLighting;
         
         Lights = Array.AsReadOnly(lights);
         
@@ -94,6 +96,18 @@ public static partial class DirectLightBaker
         if (!Finite(ambient) || Vector3.Min(ambient, Vector3.Zero) != Vector3.Zero)
         {
             throw new InvalidDataException("Baked Ambient must be finite and nonnegative.");
+        }
+
+        var skyLighting = Vector3.Zero;
+        if (Environment.SkyLightingEnabled)
+        {
+            var sky = Environment.SkyColor;
+            var skyRgb = new Vector3(sky.R, sky.G, sky.B);
+            var intensity = Environment.SkyLightingIntensity;
+            skyLighting = skyRgb * intensity;
+            if (!Finite(skyRgb) || Vector3.Min(skyRgb, Vector3.Zero) != Vector3.Zero ||
+                !float.IsFinite(intensity) || intensity < 0f || !Finite(skyLighting))
+                throw new InvalidDataException("Baked sky color and intensity must be finite and nonnegative.");
         }
 
         var lights = world.GetAllObjects(true).OfType<Light>()
@@ -169,7 +183,7 @@ public static partial class DirectLightBaker
             alpha[i] = captured;
         }
 
-        return new DirectLightBakeInput(geometry, ambient, lights, triangles, alpha, albedo);
+        return new DirectLightBakeInput(geometry, ambient, lights, triangles, alpha, albedo, skyLighting);
     }
 
     public static DirectLightBakeResult Bake(DirectLightBakeInput input, DirectLightBakeOptions? options = null,
@@ -340,9 +354,10 @@ public static partial class DirectLightBaker
     }
 
     private static Vector3 Evaluate(DirectLightBakeInput input, LightmapOcclusion scene, Vector3 position, Vector3 normal,
-        int triangle, float bias, bool includeAmbient = true)
+        int triangle, float bias, bool includeAmbient = true, bool includeSky = true)
     {
         var result = includeAmbient ? input.Ambient : Vector3.Zero;
+        if (includeSky) result += EvaluateSky(input, scene, position, normal, triangle, bias);
         
         foreach (var light in input.Lights)
         {

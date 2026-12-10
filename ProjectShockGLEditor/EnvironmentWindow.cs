@@ -56,6 +56,26 @@ public static class EnvironmentWindow
             }
 
             Finish("SkyColor");
+            var skyLighting = Environment.SkyLightingEnabled;
+            if (ImGui.Checkbox("Sky Lighting Enabled", ref skyLighting))
+            {
+                Environment.SkyLightingEnabled = skyLighting;
+                Changed("SkyLightingEnabled", true);
+            }
+            ImGui.BeginDisabled(!skyLighting);
+            
+            var skyIntensity = Environment.SkyLightingIntensity;
+            
+            if (ImGui.DragFloat("Sky Lighting Intensity", ref skyIntensity, 0.05f) && float.IsFinite(skyIntensity))
+            {
+                Environment.SkyLightingIntensity = MathF.Max(0f, skyIntensity);
+                Changed("SkyLightingIntensity");
+            }
+            
+            Finish("SkyLightingIntensity");
+            
+            ImGui.EndDisabled();
+            ImGui.TextDisabled("Baked sky light; rebake after changes.");
             ImGui.Separator();
             ImGui.TextUnformatted("Lighting");
             
@@ -70,6 +90,7 @@ public static class EnvironmentWindow
             Finish("Ambient");
 
             var dynamicEnabled = Environment.DynamicAmbientColorEnabled;
+            
             if (ImGui.Checkbox("Separate dynamic ambient", ref dynamicEnabled))
             {
                 Environment.DynamicAmbientColorEnabled = dynamicEnabled;
@@ -77,16 +98,21 @@ public static class EnvironmentWindow
             }
 
             ImGui.BeginDisabled(!dynamicEnabled);
+            
             var dynamicAmbient = ToVector(Environment.DynamicAmbientColor);
+            
             if (ImGui.ColorEdit3("Dynamic ambient color", ref dynamicAmbient))
             {
                 Environment.DynamicAmbientColor = new Color(dynamicAmbient.X,dynamicAmbient.Y,dynamicAmbient.Z,Environment.DynamicAmbientColor.A);
                 Changed("DynamicAmbientColor");
             }
+            
             Finish("DynamicAmbientColor");
+            
             ImGui.EndDisabled();
             
             ImGui.Separator();
+            
             var fog = Environment.IsFogEnabled;
 
             if (ImGui.Checkbox("Enable fog", ref fog))
@@ -123,21 +149,21 @@ public static class EnvironmentWindow
 
             Finish("FogFar");
             ImGui.Separator();
-            var killY = Game.Instance.World.KillY;
+            var killY = ProjectShockGL.Core.Game.Instance.World.KillY;
 
             if (ImGui.DragFloat("Kill Y", ref killY, 1f) && float.IsFinite(killY))
             {
-                Game.Instance.World.KillY = killY;
+                ProjectShockGL.Core.Game.Instance.World.KillY = killY;
                 Changed("KillY");
             }
 
             Finish("KillY");
 
-            var saveLevelState = Game.Instance.World.SaveLevelState;
+            var saveLevelState = ProjectShockGL.Core.Game.Instance.World.SaveLevelState;
 
             if (ImGui.Checkbox("Save Level State", ref saveLevelState))
             {
-                Game.Instance.World.SaveLevelState = saveLevelState;
+                ProjectShockGL.Core.Game.Instance.World.SaveLevelState = saveLevelState;
                 Changed("SaveLevelState", true);
             }
 
@@ -145,9 +171,12 @@ public static class EnvironmentWindow
             if (ImGui.Button("Reset to defaults"))
             {
                 var defaults = new Level();
+                
                 Environment.Reset();
-                Game.Instance.World.KillY = defaults.KillY;
-                Game.Instance.World.SaveLevelState = defaults.SaveLevelState;
+                
+                ProjectShockGL.Core.Game.Instance.World.KillY = defaults.KillY;
+                ProjectShockGL.Core.Game.Instance.World.SaveLevelState = defaults.SaveLevelState;
+                
                 Changed("Reset", true);
             }
             
@@ -160,17 +189,19 @@ public static class EnvironmentWindow
     private static string Capture() => JsonConvert.SerializeObject(new Level
     {
         Environment = Environment.Capture(),
-        KillY = Game.Instance.World.KillY,
-        SaveLevelState = Game.Instance.World.SaveLevelState
+        KillY = ProjectShockGL.Core.Game.Instance.World.KillY,
+        SaveLevelState = ProjectShockGL.Core.Game.Instance.World.SaveLevelState
     }, JsonHelper.GetSettings());
 
     private static void Apply(string state)
     {
         var level = JsonConvert.DeserializeObject<Level>(state, JsonHelper.GetSettings())!;
         level.Validate();
+        
         Environment.Apply(level.Environment ?? new EnvironmentData());
-        Game.Instance.World.KillY = level.KillY;
-        Game.Instance.World.SaveLevelState = level.SaveLevelState;
+        
+        ProjectShockGL.Core.Game.Instance.World.KillY = level.KillY;
+        ProjectShockGL.Core.Game.Instance.World.SaveLevelState = level.SaveLevelState;
     }
 
     private static Vector3 ToVector(Color color)

@@ -18,7 +18,7 @@ public static partial class DirectLightBaker
     private static Vector3 EvaluateIndirect(DirectLightBakeInput input, LightmapOcclusion scene, Vector3 position,
         Vector3 normal, int triangle, DirectLightBakeOptions options, uint seed, CancellationToken cancellation)
     {
-        if (options.BounceCount == 0 || options.IndirectSamples == 0 || options.IndirectStrength == 0 || input.Lights.Count == 0)
+        if (options.BounceCount == 0 || options.IndirectSamples == 0 || options.IndirectStrength == 0 || (input.Lights.Count == 0 && input.SkyLighting == Vector3.Zero))
         {
             return Vector3.Zero;
         }
@@ -37,7 +37,9 @@ public static partial class DirectLightBaker
             var pathNormal = normal;
             var pathTriangle = triangle;
             var throughput = Vector3.One;
-            for (var bounce = 0; bounce < options.BounceCount; bounce++)
+            // One extra visibility segment lets the last reflected bounce reach the sky.
+            var traceBounces = options.BounceCount + (input.SkyLighting != Vector3.Zero ? 1 : 0);
+            for (var bounce = 0; bounce < traceBounces; bounce++)
             {
                 cancellation.ThrowIfCancellationRequested();
                 var tangent = Vector3.Normalize(Vector3.Cross(MathF.Abs(pathNormal.Y) < .99f ? Vector3.UnitY : Vector3.UnitX, pathNormal));
@@ -57,8 +59,11 @@ public static partial class DirectLightBaker
 
                 if (!scene.Nearest(origin, direction, pathTriangle, options.RayBias * .1f, out var hit))
                 {
+                    // Direct sky at the receiver is evaluated separately, so only reflected paths contribute here.
+                    if (bounce > 0 && direction.Y > 0f) sum += throughput * input.SkyLighting;
                     break;
                 }
+                if (bounce == options.BounceCount) break;
 
                 var t = input.Triangles[hit.Triangle];
                 // Unlit geometry can block rays, but is not an implicit emissive or reflective light source.
@@ -107,7 +112,7 @@ public static partial class DirectLightBaker
                 }
             
                 // Each hit contributes direct Baked light weighted by every preceding surface reflectance. Ambient is added only at the receiver.
-                var incoming = Evaluate(input,scene,hitPosition,hitNormal,hit.Triangle,options.RayBias,includeAmbient:false);
+                var incoming = Evaluate(input,scene,hitPosition,hitNormal,hit.Triangle,options.RayBias,includeAmbient:false,includeSky:false);
                 // Cosine-weighted hemisphere sampling cancels the Lambert 1/pi factor against its PDF.
                 throughput *= reflectance;
                 sum += incoming * throughput;
