@@ -5,6 +5,7 @@ namespace ProjectShockGL.Rendering;
 public class MeshCommand : RenderCommand
 {
     internal bool StaticBatchEligible { get; set; }
+    internal bool LightmapEligible { get; set; }
     internal LightmapSurfaceId LightmapSurface { get; set; }
     public Texture? LightmapTexture { get; set; }
     public int LightmapPage { get; set; } = -1;

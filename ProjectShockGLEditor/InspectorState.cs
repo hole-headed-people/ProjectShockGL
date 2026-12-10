@@ -16,12 +16,16 @@ public static class InspectorState
         public int Layer { get; set; }
         public int CollidesWith { get; set; }
         public string? SurfaceType { get; set; }
+        public float? Friction { get; set; }
         public bool? SimulatePhysics { get; set; }
         public float? RigidbodyMass { get; set; }
+        public float? RigidbodyAngularDamping { get; set; }
+        public RigidbodyConstraints? RigidbodyConstraints { get; set; }
         public bool? BackfaceCulling { get; set; }
         public TransformState Transform { get; set; }
         public RenderSurfaceData[] RenderSurfaces { get; set; } = [];
         public BrushBoxData? Brush { get; set; }
+        public BrushData? ConvexBrush { get; set; }
         public Dictionary<string, JToken> Properties { get; set; } = new();
         public OutputData[] Outputs { get; set; } = [];
     }
@@ -35,10 +39,13 @@ public static class InspectorState
             Name = obj.Name, IsActive = obj.IsActive, Transform = TransformState.Capture(obj.Transform),
             Layer = obj.Layer, CollidesWith = obj.CollidesWith,
             SurfaceType = obj.Collider is { IsDestroyed: false } collider ? collider.SurfaceType : null,
+            Friction = obj.Collider is { IsDestroyed: false } frictionCollider ? frictionCollider.Friction : null,
             RenderSurfaces = RenderSurfaceData.Capture(obj),
                 BackfaceCulling = obj.GetComponent<MeshComponent>() is { IsDestroyed: false } mesh ? mesh.BackfaceCulling : null,
             SimulatePhysics = (obj as Entity)?.Rigidbody?.IsEnabled,
             RigidbodyMass = obj.GetComponent<Rigidbody>() is { IsDestroyed: false } body ? body.Mass : null,
+            RigidbodyAngularDamping = obj.GetComponent<Rigidbody>() is { IsDestroyed: false } dampedBody ? dampedBody.AngularDamping : null,
+            RigidbodyConstraints = obj.GetComponent<Rigidbody>() is { IsDestroyed: false } constrainedBody ? constrainedBody.Constraints : null,
             Brush = obj is BrushBox brush ? new BrushBoxData
             {
                 Movable = brush.Movable,
@@ -47,6 +54,7 @@ public static class InspectorState
                 TextureScale = brush.TextureScale, Color = brush.Color, Lit = brush.Lit, Faces = brush.CaptureFaces(),
                     SurfaceMode = brush.SurfaceMode, AlphaCutoff = brush.AlphaCutoff
             } : null,
+            ConvexBrush = obj is Brush convexBrush ? convexBrush.CaptureData() : null,
             Outputs = obj is Entity entity ? entity.Outputs.ToArray() : []
         };
         
@@ -91,6 +99,9 @@ public static class InspectorState
             brush.Lit = data.Lit;
         }
         
+        if (obj is Brush convexBrush && state.ConvexBrush is { } convexData)
+            convexBrush.SetData(convexData);
+
         if (obj is Entity entity)
         {
             if (state.SimulatePhysics is { } enabled)
@@ -123,6 +134,14 @@ public static class InspectorState
         {
             body.Mass = mass;
         }
+        if (state.RigidbodyAngularDamping is { } damping && obj.GetComponent<Rigidbody>() is { IsDestroyed: false } dampedBody)
+        {
+            dampedBody.AngularDamping = damping;
+        }
+        if (state.RigidbodyConstraints is { } constraints && obj.GetComponent<Rigidbody>() is { IsDestroyed: false } constrainedBody)
+        {
+            constrainedBody.Constraints = constraints;
+        }
 
         if (state.BackfaceCulling is { } backfaceCulling && obj.GetComponent<MeshComponent>() is { IsDestroyed: false } mesh)
         {
@@ -135,6 +154,10 @@ public static class InspectorState
         if (state.SurfaceType != null && obj.Collider is { IsDestroyed: false } collider)
         {
             collider.SurfaceType = state.SurfaceType;
+        }
+        if (state.Friction is { } friction && obj.Collider is { IsDestroyed: false } frictionCollider)
+        {
+            frictionCollider.Friction = friction;
         }
         obj.SetActive(state.IsActive);
     }

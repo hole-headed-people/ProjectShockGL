@@ -48,6 +48,7 @@ public static class EditorLevelManager
                 Geometry geometry => geometry.Path, 
                 Entity entity => entity.Path, 
                 BrushBox => "BrushBox",
+                Brush => "Brush",
                 _ => null
             };
             
@@ -72,8 +73,11 @@ public static class EditorLevelManager
                 Layer = obj.Layer,
                 CollidesWith = obj.CollidesWith,
                 SurfaceType = obj.Collider is { IsDestroyed: false } collider ? collider.SurfaceType : null,
+                Friction = obj.Collider is { IsDestroyed: false } frictionCollider ? frictionCollider.Friction : null,
                 SimulatePhysics = (obj as Entity)?.Rigidbody?.IsEnabled,
                 RigidbodyMass = obj.GetComponent<Rigidbody>() is { IsDestroyed: false } body ? body.Mass : null,
+                RigidbodyAngularDamping = obj.GetComponent<Rigidbody>() is { IsDestroyed: false } dampedBody ? dampedBody.AngularDamping : null,
+                RigidbodyConstraints = obj.GetComponent<Rigidbody>() is { IsDestroyed: false } constrainedBody ? constrainedBody.Constraints : null,
                 RenderSurfaces = RenderSurfaceData.Capture(obj),
                 BackfaceCulling = obj.GetComponent<MeshComponent>() is { IsDestroyed: false } mesh ? mesh.BackfaceCulling : null,
                 EditorGroups = obj.EditorGroups.ToArray(),
@@ -81,6 +85,7 @@ public static class EditorLevelManager
                 Type = obj switch
                 {
                     BrushBox => PlaceableType.BrushBox,
+                    Brush => PlaceableType.Brush,
                     Geometry => PlaceableType.Geometry,
                     _ => PlaceableType.Entity
                 },
@@ -94,6 +99,7 @@ public static class EditorLevelManager
                     SurfaceMode = brush.SurfaceMode, AlphaCutoff = brush.AlphaCutoff
                 } : null,
                 
+                ConvexBrush = obj is Brush convexBrush ? convexBrush.CaptureData() : null,
                 Position = obj.Transform.Position, Rotation = obj.Transform.Rotation, Scale = obj.Transform.Scale,
                 
                 Outputs = obj is Entity source ? source.Outputs.Select(output => new OutputData

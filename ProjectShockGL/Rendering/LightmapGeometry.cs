@@ -209,6 +209,32 @@ public sealed class LightmapGeometry
                 
                 Add(new LightmapSurfaceId(obj.Guid, 0, false), mesh, model, materials, Enumerable.Range(0, 12).Select(i => i / 2).ToArray());
             }
+            else if (obj is Brush convexBrush)
+            {
+                var renderer = convexBrush.GetRenderComponents().FirstOrDefault(component => component.IsEnabled && !component.IsDebug);
+                if (renderer == null) continue;
+                if (renderer.Shader != null || renderer.ShaderAsset != null)
+                    warnings.Add($"{obj.Name}: preparation uses the undeformed source mesh; custom shader deformation is not baked.");
+                var data = convexBrush.CaptureData();
+                var faces = BrushMesh.Build(data, convexBrush.Transform.Scale);
+                var vertices = new List<float>();
+                var indices = new List<uint>();
+                var triangleMaterials = new List<int>();
+                var materials = new List<LightmapMaterial>();
+                var lit = renderer.ShaderAsset?.Surface == ShaderSurface.Lit || renderer.ShaderAsset == null && data.Lit;
+                foreach (var face in faces)
+                {
+                    var first = (uint)(vertices.Count / 8);
+                    vertices.AddRange(face.Vertices);
+                    indices.AddRange(face.Indices.Select(index => index + first));
+                    triangleMaterials.AddRange(Enumerable.Repeat(materials.Count, face.Indices.Length / 3));
+                    materials.Add(new LightmapMaterial(TextureFor(face.Texture, face.TextureFormat), data.Color,
+                        face.SurfaceMode, face.AlphaCutoff, data.BackfaceCulling, lit && face.SurfaceMode != SurfaceMode.Transparent));
+                }
+                var mesh = LightmapUvMesh.Generate(vertices.ToArray(), indices.ToArray(), options.SurfaceSize, options.Padding);
+                Add(new LightmapSurfaceId(obj.Guid, 0, false), mesh, convexBrush.Transform.GetModelMatrix(),
+                    materials.ToArray(), triangleMaterials.ToArray());
+            }
             else if (obj is Geometry)
             {
                 var components = obj.GetRenderComponents().OfType<MeshComponent>().ToArray();

@@ -1106,6 +1106,7 @@ public static class Content
         TextureAtlases.Clear();
         Shaders.Clear();
         Textures.Clear();
+        NoDrawPreview.Reset();
         Meshes.Clear();
         Geometries.Clear();
         Details.Clear();

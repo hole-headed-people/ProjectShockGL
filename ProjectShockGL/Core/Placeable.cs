@@ -6,7 +6,8 @@ public enum PlaceableType
 {
     Geometry,
     Entity,
-    BrushBox
+    BrushBox,
+    Brush
 }
 
 [Serializable]
@@ -41,6 +42,8 @@ public class Placeable
     public string[] EditorGroups { get; init; } = [];
     public RenderSurfaceData[] RenderSurfaces { get; init; } = [];
     public BrushBoxData? Brush { get; init; }
+    [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+    public BrushData? ConvexBrush { get; init; }
     public Vector3 Position { get; init; }
     public Quaternion Rotation { get; init; } = Quaternion.Identity;
     public Vector3 Scale { get; init; } = Vector3.One;

@@ -40,9 +40,11 @@ public static class ObjectManipulator
     public static ManipulationMode Mode { get; set; } = ManipulationMode.Move;
     public static bool Local { get; set; }
     public static bool SnapEnabled { get; set; }
+    internal static bool TemporarySnap => ImGui.GetIO().KeyCtrl ||
+        ProjectShockGL.Input.IsKey(Silk.NET.Input.Key.ControlLeft) || ProjectShockGL.Input.IsKey(Silk.NET.Input.Key.ControlRight);
     public static float RotationStep { get; set; } = 15;
     public static float ScaleStep { get; set; } = 0.1f;
-    public static bool IsDragging => _target != null || BrushResizer.IsDragging;
+    public static bool IsDragging => _target != null || ObjectResizer.IsDragging || BrushResizer.IsDragging || BrushShapeEditor.IsDragging || BrushSliceWindow.IsDragging;
     private static bool IsGroup => _members.Length > 1;
     
     public static Vector3 Pivot => GetPivot(Selection.Targets.Where(o => o.IsEditorVisible).ToArray());
@@ -56,6 +58,9 @@ public static class ObjectManipulator
 
     public static void Cancel()
     {
+        BrushSliceWindow.Cancel();
+        BrushShapeEditor.Cancel();
+        ObjectResizer.Cancel();
         BrushResizer.Cancel();
         
         foreach (var member in _members)
@@ -73,6 +78,8 @@ public static class ObjectManipulator
 
     public static void Commit()
     {
+        BrushShapeEditor.Commit();
+        ObjectResizer.Commit();
         BrushResizer.Commit();
 
         if (_target == null)
@@ -107,13 +114,17 @@ public static class ObjectManipulator
     
     public static bool Draw(Vector2 screenSize, Vector2 sceneMin, Vector2 sceneMax, bool allowInput)
     {
+        if (ObjectResizer.IsDragging)
+            return ObjectResizer.Draw(screenSize, sceneMin, sceneMax, allowInput);
+
+        if (BrushShapeEditor.Mode != BrushShapeMode.Object && Selection.Object is ProjectShockGL.Core.Brush)
+            return BrushShapeEditor.Draw(screenSize, sceneMin, sceneMax, allowInput);
+
         if (Mode == ManipulationMode.Resize)
         {
-            if (Selection.Details.Length > 0)
-            {
-                return false;
-            }
-            
+            if (Selection.Targets.Length == 1 && Selection.Object is not ProjectShockGL.Core.BrushBox)
+                return ObjectResizer.Draw(screenSize, sceneMin, sceneMax, allowInput);
+
             return BrushResizer.Draw(screenSize, sceneMin, sceneMax, allowInput);
         }
         
@@ -251,9 +262,7 @@ public static class ObjectManipulator
 
         if (IsDragging)
         {
-            ApplyDrag(mouse, vp, screenSize, SnapEnabled ||
-                ProjectShockGL.Input.IsKey(Silk.NET.Input.Key.ShiftLeft) ||
-                ProjectShockGL.Input.IsKey(Silk.NET.Input.Key.ShiftRight));
+            ApplyDrag(mouse, vp, screenSize, SnapEnabled || TemporarySnap);
             
             return true;
         }

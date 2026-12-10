@@ -14,6 +14,8 @@ public enum BrushFace
 
 public sealed record BrushFaceData
 {
+    [Newtonsoft.Json.JsonProperty(DefaultValueHandling = Newtonsoft.Json.DefaultValueHandling.Ignore)]
+    public bool NoDraw { get; init; }
     public Rendering.SurfaceMode? SurfaceMode { get; init; }
     public float? AlphaCutoff { get; init; }
     public string? Texture { get; init; }

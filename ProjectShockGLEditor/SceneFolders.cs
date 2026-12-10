@@ -24,7 +24,7 @@ public static class SceneFolders
     public static SceneFolderData[] Capture()
     {
         var world = ProjectShockGL.Core.Game.Instance.World;
-        var objects = world.GetAllObjects(true).Where(obj => obj is Entity or Geometry or BrushBox).Select(obj => obj.Guid).ToHashSet();
+        var objects = world.GetAllObjects(true).Where(obj => obj is Entity or Geometry or BrushBox or Brush).Select(obj => obj.Guid).ToHashSet();
         var details = world.Details.Select(detail => detail.Id).ToHashSet();
         return Folders.Select(folder => new SceneFolderData
         {
@@ -96,7 +96,7 @@ public static class SceneFolders
     private static EditorSelectionTarget[] Targets()
     {
         var world = ProjectShockGL.Core.Game.Instance.World;
-        return world.GetAllObjects(true).Where(obj => obj is Entity or Geometry or BrushBox).Select(EditorSelectionTarget.ForObject)
+        return world.GetAllObjects(true).Where(obj => obj is Entity or Geometry or BrushBox or Brush).Select(EditorSelectionTarget.ForObject)
             .Concat(world.Details.Select(detail => EditorSelectionTarget.ForDetail(world, detail.Id))).ToArray();
     }
 
@@ -114,7 +114,7 @@ public static class SceneFolders
     internal static void Move(IEnumerable<EditorSelectionTarget> targets, string? id)
     {
         var destination = id == null ? null : Find(id);
-        var selected = targets.Where(target => !target.IsDestroyed && (target.IsDetail || target.Object is Entity or Geometry or BrushBox)).DistinctBy(target => target.Key).ToArray();
+        var selected = targets.Where(target => !target.IsDestroyed && (target.IsDetail || target.Object is Entity or Geometry or BrushBox or Brush)).DistinctBy(target => target.Key).ToArray();
         if (selected.Length == 0) return;
         Change(() =>
         {
@@ -231,7 +231,7 @@ public static class SceneFolders
             if (!target.IsEditorVisible) label += " (hidden)";
             if (ImGui.Selectable(label, Selection.Contains(target)))
             {
-                if (ImGui.GetIO().KeyCtrl) Selection.ToggleTarget(target);
+                if (ImGui.GetIO().KeyShift) Selection.ToggleTarget(target);
                 else Selection.SetTarget(target);
             }
             if (ImGui.BeginDragDropSource())

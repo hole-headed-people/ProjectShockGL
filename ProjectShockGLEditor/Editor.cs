@@ -17,7 +17,9 @@ public static class Editor
                                                 ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoSavedSettings;
     
     private static ImGuiController _imGui = null!;
+    
     private static EditorClipboardBridge? _clipboard;
+    
     private static IWindow _window = null!;
     private static Vector2 _windowSize;
     
@@ -25,11 +27,15 @@ public static class Editor
     
     private static Task<SceneBuildRunner.Result>? _buildTask;
     private static string _buildOutput = "";
+    
     private static bool _showBuildOutput;
+    
     private static string? _buildLevel;
     private static string? _buildContent;
     private static string? _buildExecutable;
+    
     private static string _status = "Ready";
+    
     private static string? _error;
     
     private static Action? _pendingAction;
@@ -49,7 +55,7 @@ public static class Editor
     public static HashSet<string> HiddenEditorGroups { get; } = new(StringComparer.Ordinal);
     
     public static bool CanDuplicateSelection => Selection.Targets.Length > 0 && Selection.Targets.All(target =>
-        target.IsDetail || target.Object is ProjectShockGL.Core.Geometry or ProjectShockGL.Core.Entity or ProjectShockGL.Core.BrushBox);
+        target.IsDetail || target.Object is ProjectShockGL.Core.Geometry or ProjectShockGL.Core.Entity or ProjectShockGL.Core.BrushBox or ProjectShockGL.Core.Brush);
     public static void Initialize()
     {
         ProjectShockGL.UI.UIActionCatalog.RegisterAssembly(typeof(ProjectOxygenGL.Core.Game).Assembly);
@@ -73,9 +79,14 @@ public static class Editor
         _window = window;
         _windowSize = new Vector2(window.Size.X, window.Size.Y);
         _imGui = new ImGuiController(gl, window, input);
+        
         var keyboard = input.Keyboards.FirstOrDefault();
+
         if (keyboard != null)
+        {
             _clipboard = new EditorClipboardBridge(() => keyboard.ClipboardText, text => keyboard.ClipboardText = text);
+        }
+        
         UIEditor.Initialize(gl);
     }
 
@@ -89,9 +100,12 @@ public static class Editor
         if (_buildTask is { IsCompleted: true })
         {
             var result = _buildTask.GetAwaiter().GetResult();
+            
             _buildTask = null;
             _buildOutput = result.Output;
+            
             _showBuildOutput = true;
+            
             if (result.Success)
             {
                 Execute(() =>
@@ -100,9 +114,14 @@ public static class Editor
                     _status = "Build succeeded. Playing: " + Path.GetFileName(_buildLevel);
                 });
             }
-            else _status = "Build failed. See Build Output.";
+            else
+            {
+                _status = "Build failed. See Build Output.";
+            }
         }
+        
         UIEditor.PollShortcuts();
+        
         var io = ImGui.GetIO();
         
         if (!UIEditor.HasFocus && !io.WantCaptureKeyboard && !ObjectManipulator.IsDragging)
@@ -145,10 +164,25 @@ public static class Editor
                 if (SceneHovered && !io.WantCaptureMouse && !io.WantTextInput &&
                     !Input.IsMouseButton(MouseButton.Right) && _pendingAction == null && _error == null)
                 {
-                    if (Input.IsKeyDown(Key.G)) ResetSelectedTransform(ManipulationMode.Move);
-                    if (Input.IsKeyDown(Key.R)) ResetSelectedTransform(ManipulationMode.Rotate);
-                    if (Input.IsKeyDown(Key.T)) ResetSelectedTransform(ManipulationMode.Scale);
-                    if (Input.IsKeyDown(Key.B)) ResetSelectedBrushSize();
+                    if (Input.IsKeyDown(Key.G))
+                    {
+                        ResetSelectedTransform(ManipulationMode.Move);
+                    }
+
+                    if (Input.IsKeyDown(Key.R))
+                    {
+                        ResetSelectedTransform(ManipulationMode.Rotate);
+                    }
+
+                    if (Input.IsKeyDown(Key.T))
+                    {
+                        ResetSelectedTransform(ManipulationMode.Scale);
+                    }
+
+                    if (Input.IsKeyDown(Key.B))
+                    {
+                        ResetSelectedBrushSize();
+                    }
                 }
             }
             else if (SceneHovered && !Input.IsMouseButton(MouseButton.Right) && !ObjectManipulator.IsDragging)
@@ -167,14 +201,25 @@ public static class Editor
                 {
                     ObjectManipulator.Mode = ManipulationMode.Scale;
                 }
-                if (Input.IsKeyDown(Key.B)) ObjectManipulator.Mode = ManipulationMode.Resize;
+
+                if (Input.IsKeyDown(Key.B))
+                {
+                    ObjectManipulator.Mode = ManipulationMode.Resize;
+                }
+                
                 if (!io.WantCaptureMouse && !io.WantTextInput && _pendingAction == null && _error == null)
                 {
                     var step = float.IsFinite(SceneGrid.Step) ? SceneGrid.Step : 1f;
+
                     if (Input.IsKeyDown(Key.LeftBracket))
+                    {
                         SceneGrid.Step = Math.Clamp(MathF.Round(step - .1f, 3), .01f, 100f);
+                    }
+
                     if (Input.IsKeyDown(Key.RightBracket))
+                    {
                         SceneGrid.Step = Math.Clamp(MathF.Round(step + .1f, 3), .01f, 100f);
+                    }
                 }
 
                 if (Input.IsKeyDown(Key.Delete))
@@ -204,9 +249,16 @@ public static class Editor
 
     internal static void ResetSelectedTransform(ManipulationMode mode)
     {
-        if (ObjectManipulator.IsDragging || mode is not (ManipulationMode.Move or ManipulationMode.Rotate or ManipulationMode.Scale)) return;
+        if (ObjectManipulator.IsDragging ||
+            mode is not (ManipulationMode.Move or ManipulationMode.Rotate or ManipulationMode.Scale))
+        {
+            return;
+        }
+       
         UndoRedo.CommitPending();
+        
         var targets = Selection.Targets;
+        
         var before = targets.Select(target => TransformState.Capture(target.Transform)).ToArray();
         var after = before.Select(state => mode switch
         {
@@ -214,24 +266,54 @@ public static class Editor
             ManipulationMode.Rotate => state with { Rotation = Quaternion.Identity },
             _ => state with { Scale = Vector3.One }
         }).ToArray();
-        if (before.SequenceEqual(after)) return;
+
+        if (before.SequenceEqual(after))
+        {
+            return;
+        }
+
+        Apply(after);
+        
+        UndoRedo.Register(new PropertyChangeAction<TransformState[]>(Apply, before, after));
+        
+        return;
+
         void Apply(TransformState[] states)
         {
-            for (var i = 0; i < targets.Length; i++) targets[i].Apply(states[i]);
+            for (var i = 0; i < targets.Length; i++)
+            {
+                targets[i].Apply(states[i]);
+            }
+            
             EditorLevelManager.RefreshDirty();
         }
-        Apply(after);
-        UndoRedo.Register(new PropertyChangeAction<TransformState[]>(Apply, before, after));
     }
 
     internal static void ResetSelectedBrushSize()
     {
-        if (ObjectManipulator.IsDragging) return;
+        if (ObjectManipulator.IsDragging)
+        {
+            return;
+        }
+        
         UndoRedo.CommitPending();
+        
         var targets = Selection.Targets.Where(target => target.Object is ProjectShockGL.Core.BrushBox).ToArray();
         var before = targets.Select(target => ((ProjectShockGL.Core.BrushBox)target.Object!).Size).ToArray();
-        if (before.All(size => size == Vector3.One)) return;
+        
+        if (before.All(size => size == Vector3.One)) 
+        { 
+            return;
+        }
+        
         var after = targets.Select(_ => Vector3.One).ToArray();
+
+        Apply(after);
+        
+        UndoRedo.Register(new PropertyChangeAction<Vector3[]>(Apply, before, after));
+        
+        return;
+
         void Apply(Vector3[] sizes)
         {
             for (var i = 0; i < targets.Length; i++)
@@ -241,8 +323,6 @@ public static class Editor
             }
             EditorLevelManager.RefreshDirty();
         }
-        Apply(after);
-        UndoRedo.Register(new PropertyChangeAction<Vector3[]>(Apply, before, after));
     }
 
     private static void OnBeforeRender(float deltaTime)
@@ -281,9 +361,11 @@ public static class Editor
         DrawToolbar();
         DrawSceneViewControls();
         DrawSceneHints();
+        
         SceneStatistics.Draw(Application.RenderStatistics, _windowSize, SceneMin, SceneMax);
 
         SceneAxes.Draw(SceneMin, SceneMax, Camera.Active.Transform.Rotation);
+        
         DrawHierarchy();
         
         if (_showGroups)
@@ -319,22 +401,36 @@ public static class Editor
         ParticleEditor.Draw();
         ShaderEditor.Draw();
         BrushTextureWindow.Draw(_windowSize, SceneMin, SceneMax);
+        BrushSliceWindow.Draw();
         
         DrawStatus();
         DrawPopups();
 
         var mouse = ImGui.GetIO().MousePos;
+        
         var allowScene = InScene(mouse) && !ImGui.GetIO().WantCaptureMouse &&
                          _pendingAction == null && _error == null &&
                          !ImGui.IsMouseDown(ImGuiMouseButton.Right) && !ImGui.IsMouseDown(ImGuiMouseButton.Middle);
+
+        if (allowScene)
+        {
+            SceneCamera.Zoom(ImGui.GetIO().MouseWheel);
+        }
         
-        if (allowScene) SceneCamera.Zoom(ImGui.GetIO().MouseWheel);
-        var owned = !BrushTextureWindow.Open && ObjectManipulator.Draw(_windowSize, SceneMin, SceneMax, allowScene);
+        var owned = BrushSliceWindow.Open
+            ? BrushSliceWindow.DrawScene(_windowSize, SceneMin, SceneMax, allowScene)
+            : !BrushTextureWindow.Open && ObjectManipulator.Draw(_windowSize, SceneMin, SceneMax, allowScene);
 
         if (allowScene && !owned && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
         {
-            if (BrushTextureWindow.Open) BrushTextureWindow.PickAt(mouse, _windowSize);
-            else ObjectPicker.PickAt(mouse, _windowSize, ImGui.GetIO().KeyCtrl || Input.IsKey(Key.ControlLeft) || Input.IsKey(Key.ControlRight));
+            if (BrushTextureWindow.Open)
+            {
+                BrushTextureWindow.PickAt(mouse, _windowSize);
+            }
+            else
+            {
+                ObjectPicker.PickAt(mouse, _windowSize, ImGui.GetIO().KeyShift || Input.IsKey(Key.ShiftLeft) || Input.IsKey(Key.ShiftRight));
+            }
         }
         
         _imGui.Render();
@@ -348,6 +444,7 @@ public static class Editor
     private static void OnUnload()
     {
         EditorSession.Remember();
+        
         ObjectManipulator.Cancel();
         LightmapBakeWindow.Dispose();
         UIEditor.Dispose();
@@ -357,6 +454,7 @@ public static class Editor
         PostProcessingEditor.Dispose();
         ScenePlayLauncher.Dispose();
         UserSettingsEditor.Dispose();
+        
         _clipboard?.Dispose();
         _clipboard = null;
         _imGui.Dispose();
@@ -364,17 +462,42 @@ public static class Editor
 
     private static bool OnWindowClosing()
     {
-        if (!ShaderEditor.AllowClose()) return false;
-        if (!ParticleEditor.AllowClose()) return false;
-        if (!AudioGroupsEditor.AllowClose()) return false;
-        if (!PostProcessingEditor.AllowClose()) return false;
-        if (!UserSettingsEditor.AllowClose()) return false;
+        if (!ShaderEditor.AllowClose())
+        {
+            return false;
+        }
+
+        if (!ParticleEditor.AllowClose())
+        {
+            return false;
+        }
+
+        if (!AudioGroupsEditor.AllowClose())
+        {
+            return false;
+        }
+
+        if (!PostProcessingEditor.AllowClose())
+        {
+            return false;
+        }
+
+        if (!UserSettingsEditor.AllowClose())
+        {
+            return false;
+        }
+        
         if (!EntityAssetEditor.AllowClose())
         {
             _allowClose = false;
             return false;
         }
-        if (!UIEditor.AllowClose()) return false;
+
+        if (!UIEditor.AllowClose())
+        {
+            return false;
+        }
+        
         if (_allowClose)
         {
             return true;
@@ -454,6 +577,7 @@ public static class Editor
         }
         
         EditorLevelManager.SaveCurrentLevel(path);
+        
         _status = $"Saved: {path}";
         
         return true;
@@ -461,35 +585,67 @@ public static class Editor
 
     private static void BuildAndPlayCurrentLevel()
     {
-        if (_buildTask != null || ScenePlayLauncher.IsRunning) return;
+        if (_buildTask != null || ScenePlayLauncher.IsRunning)
+        {
+            return;
+        }
+        
         var project = Settings.GetPath("Play", "ProjectPath", "");
+
         if (string.IsNullOrWhiteSpace(project) || !File.Exists(project))
+        {
             throw new InvalidOperationException("Set [Play] ProjectPath in EditorSettings.ini to the game's .csproj.");
+        }
+        
         var executable = Settings.GetPath("Play", "Executable", "");
+
         if (string.IsNullOrWhiteSpace(executable))
+        {
             throw new InvalidOperationException("Set [Play] Executable in EditorSettings.ini to the game exe produced by the build.");
+        }
+        
         ObjectManipulator.Commit();
         UndoRedo.CommitPending();
-        if (!Save()) return;
+
+        if (!Save())
+        {
+            return;
+        }
+        
         _buildLevel = EditorLevelManager.CurrentPath!;
         _buildContent = Content.Path;
         _buildExecutable = executable;
+        
         _status = "Building game...";
         _buildOutput = "Building game...";
+        
         _showBuildOutput = true;
+        
         var configuration = Settings.GetString("Play", "BuildConfiguration", "Debug");
+        
         _buildTask = Task.Run(() => SceneBuildRunner.Build(project, configuration));
     }
 
     private static void PlayCurrentLevel()
     {
-        if (ScenePlayLauncher.IsRunning) return;
+        if (ScenePlayLauncher.IsRunning)
+        {
+            return;
+        }
+        
         var executable = ScenePlayLauncher.CheckExecutable(Settings.GetPath("Play", "Executable", ""));
+        
         ObjectManipulator.Commit();
         UndoRedo.CommitPending();
-        if (!Save()) return;
+
+        if (!Save())
+        {
+            return;
+        }
+        
         var start = ScenePlayLauncher.BuildStartInfo(executable, EditorLevelManager.CurrentPath!, Content.Path);
         ScenePlayLauncher.Start(start);
+        
         _status = $"Playing: {EditorLevelManager.DisplayName}";
     }
 
@@ -538,6 +694,7 @@ public static class Editor
     public static void DeleteSelection()
     {
         var selected = Selection.Targets;
+        
         if (selected.Length == 0)
         {
             return;
@@ -545,8 +702,15 @@ public static class Editor
         
         Execute(() =>
         {
-            if (selected.Any(target => target.IsDetail)) SceneSelection.Delete();
-            else SceneObjects.Delete(Selection.Objects);
+            if (selected.Any(target => target.IsDetail))
+            {
+                SceneSelection.Delete();
+            }
+            else
+            {
+                SceneObjects.Delete(Selection.Objects);
+            }
+            
             _status = $"Deleted: {selected.Length} item(s)";
         });
     }
@@ -630,18 +794,59 @@ public static class Editor
             {
                 ObjectManipulator.Commit();
                 UndoRedo.CommitPending();
+                BrushShapeEditor.SetMode(BrushShapeMode.Object);
                 BrushTextureWindow.Open = !BrushTextureWindow.Open;
             }
-            if (ImGui.MenuItem("Outputs", "", OutputsWindow.Open)) OutputsWindow.Open = !OutputsWindow.Open;
-            if (ImGui.MenuItem("Entity Asset Editor", "", EntityAssetEditor.Open)) EntityAssetEditor.Toggle();
-            if (ImGui.MenuItem("Audio Groups Editor", "", AudioGroupsEditor.Open)) AudioGroupsEditor.Toggle();
-            if (ImGui.MenuItem("Post Processing Editor", "", PostProcessingEditor.Open)) PostProcessingEditor.Toggle();
-            if (ImGui.MenuItem("UserSettings Editor", "", UserSettingsEditor.Open)) UserSettingsEditor.Toggle();
-            if (ImGui.MenuItem("Particle Editor", "", ParticleEditor.Open)) ParticleEditor.Toggle();
-            if (ImGui.MenuItem("Shader Editor", "", ShaderEditor.Open)) ShaderEditor.Toggle();
-            if (ImGui.MenuItem("UI Editor", "", UIEditor.Open)) UIEditor.Toggle();
 
-            if (ImGui.MenuItem("Bake Lighting", "", LightmapBakeWindow.Open)) LightmapBakeWindow.Open = !LightmapBakeWindow.Open;
+            if (ImGui.MenuItem("Slice Brush", "", BrushSliceWindow.Open,
+                    Selection.Targets.Length == 1 && Selection.Object is ProjectShockGL.Core.Brush))
+                BrushSliceWindow.Show();
+
+            if (ImGui.MenuItem("Outputs", "", OutputsWindow.Open))
+            {
+                OutputsWindow.Open = !OutputsWindow.Open;
+            }
+
+            if (ImGui.MenuItem("Entity Asset Editor", "", EntityAssetEditor.Open))
+            {
+                EntityAssetEditor.Toggle();
+            }
+
+            if (ImGui.MenuItem("Audio Groups Editor", "", AudioGroupsEditor.Open))
+            {
+                AudioGroupsEditor.Toggle();
+            }
+
+            if (ImGui.MenuItem("Post Processing Editor", "", PostProcessingEditor.Open))
+            {
+                PostProcessingEditor.Toggle();
+            }
+
+            if (ImGui.MenuItem("UserSettings Editor", "", UserSettingsEditor.Open))
+            {
+                UserSettingsEditor.Toggle();
+            }
+
+            if (ImGui.MenuItem("Particle Editor", "", ParticleEditor.Open))
+            {
+                ParticleEditor.Toggle();
+            }
+
+            if (ImGui.MenuItem("Shader Editor", "", ShaderEditor.Open))
+            {
+                ShaderEditor.Toggle();
+            }
+
+            if (ImGui.MenuItem("UI Editor", "", UIEditor.Open))
+            {
+                UIEditor.Toggle();
+            }
+
+            if (ImGui.MenuItem("Bake Lighting", "", LightmapBakeWindow.Open))
+            {
+                LightmapBakeWindow.Open = !LightmapBakeWindow.Open;
+            }
+            
             if (ImGui.MenuItem("Environment", "", _showEnvironment))
             {
                 _showEnvironment = !_showEnvironment;
@@ -649,15 +854,23 @@ public static class Editor
             
             ImGui.EndMenu();
         }
+        
         if (ImGui.BeginMenu("View"))
         {
-            if (ImGui.MenuItem("Groups", "", _showGroups)) _showGroups = !_showGroups;
-            if (ImGui.MenuItem("Statistics", "", SceneStatistics.Show)) SceneStatistics.Show = !SceneStatistics.Show;
+            if (ImGui.MenuItem("Groups", "", _showGroups))
+            {
+                _showGroups = !_showGroups;
+            }
+
+            if (ImGui.MenuItem("Statistics", "", SceneStatistics.Show))
+            {
+                SceneStatistics.Show = !SceneStatistics.Show;
+            }
 
             if (ImGui.MenuItem("Post processing", "", PostProcessSettings.Enabled))
+            {
                 PostProcessSettings.Enabled = !PostProcessSettings.Enabled;
-
-
+            }
 
             var grid = SceneGrid.Show;
 
@@ -699,6 +912,20 @@ public static class Editor
             
             ImGui.SameLine();
             
+            if (Selection.Targets.Length == 1 && Selection.Object is ProjectShockGL.Core.Brush)
+            {
+                if (ImGui.Button("Slice")) BrushSliceWindow.Show();
+                ImGui.SameLine();
+                foreach (var shapeMode in Enum.GetValues<BrushShapeMode>())
+                {
+                    if (ImGui.RadioButton(shapeMode.ToString(), BrushShapeEditor.Mode == shapeMode))
+                    {
+                        BrushSliceWindow.Cancel();
+                        BrushShapeEditor.SetMode(shapeMode);
+                    }
+                    ImGui.SameLine();
+                }
+            }
             var local = ObjectManipulator.Local;
 
             if (ImGui.Checkbox("Local", ref local))
@@ -761,11 +988,23 @@ public static class Editor
                 preview.EnvironmentEnabled = environmentEnabled;
             }
             ImGui.SameLine();
+            
             var playing = ScenePlayLauncher.IsRunning;
+            
             ImGui.BeginDisabled(playing || _buildTask != null || ObjectManipulator.IsDragging || _pendingAction != null || _error != null);
-            if (ImGui.Button(playing ? "Playing..." : "Play")) Execute(PlayCurrentLevel);
+
+            if (ImGui.Button(playing ? "Playing..." : "Play"))
+            {
+                Execute(PlayCurrentLevel);
+            }
+            
             ImGui.SameLine();
-            if (ImGui.Button(_buildTask != null ? "Building..." : "Build & Play")) Execute(BuildAndPlayCurrentLevel);
+
+            if (ImGui.Button(_buildTask != null ? "Building..." : "Build & Play"))
+            {
+                Execute(BuildAndPlayCurrentLevel);
+            }
+            
             ImGui.EndDisabled();
             
 
@@ -776,19 +1015,28 @@ public static class Editor
 
     private static void DrawSceneViewControls()
     {
-        if (UIEditor.Open || ParticleEditor.Open || ShaderEditor.Open) return;
+        if (UIEditor.Open || ParticleEditor.Open || ShaderEditor.Open)
+        {
+            return;
+        }
 
         ImGui.SetNextWindowPos(SceneMin + new Vector2(10, 10));
         ImGui.SetNextWindowBgAlpha(0.75f);
+        
         if (ImGui.Begin("##sceneViewControls", PanelFlags | ImGuiWindowFlags.NoTitleBar |
                 ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoScrollbar |
                 ImGuiWindowFlags.NoFocusOnAppearing))
         {
             ImGui.BeginDisabled(ObjectManipulator.IsDragging);
             ImGui.SetNextItemWidth(110);
+            
             var viewMode = (int)SceneCamera.ViewMode;
+
             if (ImGui.Combo("##sceneViewMode", ref viewMode, new[] { "Perspective", "Top", "Front", "Side" }, 4))
+            {
                 SceneCamera.SetView((SceneViewMode)viewMode);
+            }
+            
             ImGui.EndDisabled();
 
             if (ImGui.Button("Camera", new Vector2(110, 0)))
@@ -819,15 +1067,29 @@ public static class Editor
     }
     private static void DrawSceneHints()
     {
-        if (UIEditor.Open || ParticleEditor.Open || ShaderEditor.Open) return;
+        if (UIEditor.Open || ParticleEditor.Open || ShaderEditor.Open)
+        {
+            return;
+        }
+        
         var draw = ImGui.GetBackgroundDrawList();
+        
         var padding = ImGui.GetStyle().WindowPadding;
         var position = SceneMin + new Vector2(140 + padding.X * 2, 10 + padding.Y);
         
         var text = SceneCamera.ViewMode == SceneViewMode.Perspective
-            ? "Shift: snap | Esc: cancel\nRMB + WASD/QE: camera | F: focus"
-            : "Shift: snap | Esc: cancel\nMMB: pan | Wheel: zoom | F: focus";
+            ? "Shift: select multiple | Ctrl: snap | Esc: cancel\nRMB + WASD/QE: camera | F: focus"
+            : "Shift: select multiple | Ctrl: snap | Esc: cancel\nMMB: pan | Wheel: zoom | F: focus";
         
+        if (Selection.Targets.Length == 1 && Selection.Object is ProjectShockGL.Core.Brush &&
+            BrushShapeEditor.Mode != BrushShapeMode.Object && !BrushTextureWindow.Open)
+            text = $"Brush {BrushShapeEditor.Mode}: click points / face centres | drag arrows\n" + text;
+        if (ObjectManipulator.Local && BrushShapeEditor.Mode == BrushShapeMode.Faces &&
+            Selection.Targets.Length == 1 && Selection.Object is ProjectShockGL.Core.Brush && !BrushTextureWindow.Open)
+            text = "Local: N = averaged face normal\n" + text;
+        if (BrushTextureWindow.Open)
+            text = "Texture: click a BrushBox / Brush face\n" + text;
+        if (BrushSliceWindow.Open) text = BrushSliceWindow.Hint + "\n" + text;
         var size = ImGui.CalcTextSize(text);
         
         draw.PushClipRect(SceneMin, SceneMax, true);
@@ -853,23 +1115,35 @@ public static class Editor
 
     private static void DrawBuildOutput()
     {
-        if (!_showBuildOutput) return;
+        if (!_showBuildOutput)
+        {
+            return;
+        }
+        
         ImGui.SetNextWindowSize(new Vector2(850, 450), ImGuiCond.FirstUseEver);
+        
         if (ImGui.Begin("Build Output", ref _showBuildOutput))
         {
-            if (ImGui.Button("Copy")) ImGui.SetClipboardText(_buildOutput);
+            if (ImGui.Button("Copy"))
+            {
+                ImGui.SetClipboardText(_buildOutput);
+            }
+            
             ImGui.BeginChild("Build log", new Vector2(0, 0), ImGuiChildFlags.None, ImGuiWindowFlags.HorizontalScrollbar);
             ImGui.TextUnformatted(_buildOutput);
             ImGui.EndChild();
         }
+        
         ImGui.End();
     }
     private static void DrawPopups()
     {
         DrawBuildOutput();
+        
         if (_requestUnsavedPopup)
         {
-            ImGui.OpenPopup("Unsaved changes"); _requestUnsavedPopup = false;
+            ImGui.OpenPopup("Unsaved changes"); 
+            _requestUnsavedPopup = false;
         }
         
         if (ImGui.BeginPopupModal("Unsaved changes", ImGuiWindowFlags.AlwaysAutoResize))
@@ -900,7 +1174,8 @@ public static class Editor
 
         if (_requestErrorPopup)
         {
-            ImGui.OpenPopup("Editor error"); _requestErrorPopup = false;
+            ImGui.OpenPopup("Editor error"); 
+            _requestErrorPopup = false;
         }
         
         var errorSize = Vector2.Min(new Vector2(560, 280), ImGui.GetIO().DisplaySize * 0.9f);
@@ -931,6 +1206,7 @@ public static class Editor
         var action = _pendingAction;
         
         _pendingAction = null;
+        
         ImGui.CloseCurrentPopup();
         
         action?.Invoke();

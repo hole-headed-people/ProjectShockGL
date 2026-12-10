@@ -158,7 +158,7 @@ public static class Prefab
             CollidesWith = copy.CollidesWith,
             SurfaceType = copy.SurfaceType,
             Friction = copy.Friction,
-            Brush = copy.Brush, Properties = copy.Properties, Outputs = copy.Outputs
+            Brush = copy.Brush, ConvexBrush = copy.ConvexBrush, Properties = copy.Properties, Outputs = copy.Outputs
         };
         
         var existing = world.GetAllObjects(true).ToHashSet();

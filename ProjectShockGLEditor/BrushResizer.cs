@@ -1,6 +1,5 @@
 using System.Numerics;
 using ImGuiNET;
-using ProjectShockGL;
 using ProjectShockGL.Core;
 using ProjectShockGL.Rendering;
 
@@ -235,8 +234,7 @@ internal static class BrushResizer
         
         if (IsDragging)
         {
-            ApplyDrag(mouse, vp, screen, ObjectManipulator.SnapEnabled ||
-                Input.IsKey(Silk.NET.Input.Key.ShiftLeft) || Input.IsKey(Silk.NET.Input.Key.ShiftRight));
+            ApplyDrag(mouse, vp, screen, ObjectManipulator.SnapEnabled || ObjectManipulator.TemporarySnap);
             
             return true;
         }

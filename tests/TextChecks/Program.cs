@@ -1313,6 +1313,40 @@ void Render()
                 Check(forwardPixels[center]+forwardPixels[center+1]+forwardPixels[center+2]>70);
                 previewComponent.Mesh=originalMesh;
             }
+            // Compile re-reads shared files, while a failed library keeps the last successful preview.
+            var previewLibraryPath=Path.Combine(ProjectShockGL.Content.Path,"Shaders","PreviewReload.shaderfunctions");
+            var previewDuplicatePath=Path.Combine(ProjectShockGL.Content.Path,"Shaders","PreviewReloadDuplicate.shaderfunctions");
+            Check(!File.Exists(previewLibraryPath) && !File.Exists(previewDuplicatePath));
+            try
+            {
+                document.Text="Surface = Unlit\nFog = Off\nOutputs\n BaseColor = PreviewSharedColor()";
+                File.WriteAllText(previewLibraryPath,"Functions\n PreviewSharedColor(): Vector3\n {\n return Vector3(1, 0, 0)\n }\n");
+                Check(Compile());
+                lastProgram=(ShaderProgram)type.GetField("_program",flags)!.GetValue(null)!;
+                var redPixels=PreviewPixels();
+                File.WriteAllText(previewLibraryPath,"Functions\n PreviewSharedColor(): Vector3\n {\n return Vector3(0, 0, 1)\n }\n");
+                Check(Compile());
+                Check(lastProgram.Handle==0);
+                lastProgram=(ShaderProgram)type.GetField("_program",flags)!.GetValue(null)!;
+                var bluePixels=PreviewPixels();
+                Check(!redPixels.SequenceEqual(bluePixels));
+                File.WriteAllText(previewLibraryPath,"Functions\n PreviewSharedColor(): Vector3\n {\n return MissingLibraryValue\n }\n");
+                Check(!Compile());
+                location=(ProjectShockGL.Core.ShaderSourceLocation)type.GetField("_errorLocation",flags)!.GetValue(null)!;
+                Check(location.Source==previewLibraryPath && location.Line==4 && location.Column==9);
+                Check(ReferenceEquals(lastProgram,type.GetField("_program",flags)!.GetValue(null)));
+                Check(PreviewPixels().SequenceEqual(bluePixels));Frame();
+                Check(PreviewPixels().SequenceEqual(bluePixels));
+                File.WriteAllText(previewLibraryPath,"Functions\n PreviewSharedColor(): Vector3\n {\n return Vector3(0, 0, 1)\n }\n");
+                File.WriteAllText(previewDuplicatePath,File.ReadAllText(previewLibraryPath));
+                Check(!Compile());
+                Check(ReferenceEquals(lastProgram,type.GetField("_program",flags)!.GetValue(null)));
+                Check(PreviewPixels().SequenceEqual(bluePixels));
+            }
+            finally
+            {
+                File.Delete(previewLibraryPath);File.Delete(previewDuplicatePath);
+            }
             Check(editorMeshes.Count==3);
             Check(ReferenceEquals(active,Camera.Active));
             Check(ProjectShockGL.Environment.Capture().FogColor.Equals(environment.FogColor));
@@ -1323,6 +1357,57 @@ void Render()
             type.GetMethod("Close",flags)!.Invoke(null,null);
             Check(!ProjectShockGLEditor.ShaderEditor.Open && lastProgram.Handle==0 && target.IsDisposed);
             Check(!(bool)referenceFlag.GetValue(null)!);
+            // Library documents validate current unsaved source, have no GPU preview and use normal close guards.
+            ProjectShockGLEditor.ShaderEditor.Toggle();
+            type.GetMethod("NewLibrary",flags)!.Invoke(null,null);Frame();
+            Check(document.IsFunctionLibrary && document.FilePath==null);
+            Check(type.GetField("_program",flags)!.GetValue(null)==null && type.GetField("_target",flags)!.GetValue(null)==null);
+            Check(((string[])type.GetField("_libraryFunctions",flags)!.GetValue(null)!).Contains("MyFunction"));
+            var libraryDocumentPath=Path.Combine(Content.Path,"Shaders","EditorDocument-"+Guid.NewGuid().ToString("N")+".shaderfunctions");
+            var duplicateDocumentPath=libraryDocumentPath.Replace(".shaderfunctions","-copy.shaderfunctions");
+            try
+            {
+                document.Text="Functions\n EditorLibraryValue(): Float\n {\n return 0.5\n }\n";
+                Check(Compile());
+                Check(!File.Exists(document.SourceName));
+                document.Save(libraryDocumentPath);
+                Check(!document.IsDirty && Compile());
+                var savedLibraryText=File.ReadAllText(libraryDocumentPath);
+                document.Text="Functions\n EditorLibraryValue(): Float\n {\n return MissingDocumentValue\n }\n";
+                Check(!Compile());
+                location=(ProjectShockGL.Core.ShaderSourceLocation)type.GetField("_errorLocation",flags)!.GetValue(null)!;
+                Check(location.Source==libraryDocumentPath && location.Line==4 && location.Column==9);
+                Check(File.ReadAllText(libraryDocumentPath)==savedLibraryText);
+                // Fix an invalid saved file without first saving the correction.
+                File.WriteAllText(libraryDocumentPath,document.Text);
+                document.Text=savedLibraryText;
+                Check(Compile());
+                Check(File.ReadAllText(libraryDocumentPath).Contains("MissingDocumentValue"));
+                document.Save(libraryDocumentPath);
+                document.Save(duplicateDocumentPath);
+                Check(!Compile()); // Save As keeps names, so both files now conflict.
+                File.Delete(libraryDocumentPath);
+                Check(Compile());
+                document.Text+="\n// unsaved\n";
+                ProjectShockGLEditor.ShaderEditor.RequestClose();Frame();
+                Check(ProjectShockGLEditor.ShaderEditor.Open);
+                document.DiscardChanges();
+                type.GetMethod("Close",flags)!.Invoke(null,null);
+                ProjectShockGLEditor.ShaderEditor.Toggle();
+                type.GetMethod("New",flags)!.Invoke(null,null);Frame();
+                Check(!document.IsFunctionLibrary && type.GetField("_program",flags)!.GetValue(null)!=null);
+                var reopenedProgram=(ShaderProgram)type.GetField("_program",flags)!.GetValue(null)!;
+                document.Open(duplicateDocumentPath);
+                Check(document.IsFunctionLibrary && Compile());
+                Check(reopenedProgram.Handle==0 && type.GetField("_target",flags)!.GetValue(null)==null);
+                Check(ReferenceEquals(active,Camera.Active));
+                Check(((System.Collections.IDictionary)cacheField.GetValue(null)!).Count==cachedBefore);
+            }
+            finally
+            {
+                File.Delete(libraryDocumentPath);File.Delete(duplicateDocumentPath);
+            }
+            Console.WriteLine("PASS: Shader Editor creates, opens, saves and validates libraries in memory, reports locations, rejects duplicates and releases surface previews");
             Console.WriteLine("PASS: Shader Editor draws numbered source, compiles owned previews, retains pixels/shaderEditorProgram on errors, changes models, guards close and frees GPU resources");
         }
         finally
@@ -1541,6 +1626,91 @@ void Render()
     Console.WriteLine("PASS: BrushBox renders tiled texture after size/scale edits and releases its private GPU mesh");
     var editorProperty = typeof(Application).GetProperty(nameof(Application.IsEditor))!;
     var wasEditor = Application.IsEditor;
+    var convexWorld = new World();
+    var convexEnvironment = ProjectShockGL.Environment.Capture();
+    var convexClear = Camera.Active.ClearColor;
+    var convexTextures = (Dictionary<string, Texture>)typeof(Content).GetField("Textures",
+        System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null)!;
+    using (var alphaTexture = Texture.CreateSolid(gl, 255, 0, 0, 128))
+    {
+        convexTextures.Add("convex-alpha_Jpeg", alphaTexture);
+        try
+        {
+            ProjectShockGL.Environment.SkyColorEnabled = false;
+            ProjectShockGL.Environment.IsFogEnabled = false;
+            Camera.Active.ClearColor = Color.Black;
+            var convex = convexWorld.Spawn<ProjectShockGL.Core.Brush>();
+            convex.Transform.Position = new Vector3(0, 0, -3);
+            var data = ProjectShockGL.Core.BrushData.CreateBox(new Vector3(2, 2, .5f)) with
+            { Texture = checkerName, Lit = false };
+            convex.SetData(data);
+            MeshCommand[] DrawConvex()
+            {
+                graphics.BeginDraw(Camera.Active);
+                var queue = new RenderQueue();
+                convex.Render(queue);
+                var commands = ((IReadOnlyList<RenderCommand>)typeof(RenderQueue).GetProperty("Commands",
+                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(queue)!)
+                    .Cast<MeshCommand>().ToArray();
+                queue.Flush(graphics); graphics.EndDraw(); gl.Finish();
+                Check(gl.GetError() == GLEnum.NoError);
+                return commands;
+            }
+            byte[] ConvexPixel(int x = 300)
+            {
+                var pixel = new byte[4];
+                unsafe { fixed (byte* p = pixel) gl.ReadPixels(x, 120, 1, 1, PixelFormat.Rgba, PixelType.UnsignedByte, p); }
+                return pixel;
+            }
+            var initial = DrawConvex();
+            Check(initial.Length == 1 && !initial[0].Lit);
+            for (var sample = 0; sample < 4; sample++)
+                Check(sample % 2 == 0 ? ConvexPixel(275 + sample * 30)[0] > 240 : ConvexPixel(275 + sample * 30)[0] < 10);
+            var originalMeshes = initial.Select(command => command.Mesh!).ToArray();
+            var faceSettings = data.Faces.Select((face, i) => i == 4 ? face with
+                { Settings = new ProjectShockGL.Core.BrushFaceData { Texture = "WhitePixel" } } : face).ToArray();
+            convex.SetData(data with { Faces = faceSettings });
+            var separate = DrawConvex();
+            Check(separate.Length == 2 && originalMeshes.All(mesh => mesh.IsDisposed));
+            Check(ConvexPixel().Take(3).All(channel => channel > 240));
+            convex.Transform.Scale = new Vector3(-1, 1, 1);
+            DrawConvex();
+            Check(ConvexPixel().Take(3).All(channel => channel > 240)); // Mirrored winding remains outward.
+            convex.Transform.Scale = Vector3.One;
+            var alphaFaces = data.Faces.Select((face, i) => face with
+            {
+                Settings = i == 4 ? new ProjectShockGL.Core.BrushFaceData
+                { Texture = "convex-alpha", SurfaceMode = SurfaceMode.Cutout, AlphaCutoff = .75f } : new()
+            }).ToArray();
+            var alphaData = data with { Texture = "WhitePixel", Faces = alphaFaces };
+            convex.SetData(alphaData);
+            DrawConvex();
+            Check(ConvexPixel().Take(3).All(channel => channel < 5));
+            alphaFaces = alphaFaces.Select((face, i) => i == 4 ? face with
+            { Settings = face.Settings with { AlphaCutoff = .25f } } : face).ToArray();
+            convex.SetData(alphaData with { Faces = alphaFaces });
+            DrawConvex();
+            Check(ConvexPixel()[0] > 120 && ConvexPixel()[1] < 5);
+            var transparent = data with { Texture = "WhitePixel", SurfaceMode = SurfaceMode.Transparent, Color = new Color(1, 0, 0, .5f) };
+            convex.SetData(transparent);
+            Check(DrawConvex().Length == 6);
+            Check(ConvexPixel()[0] > 120 && ConvexPixel()[0] < 140 && ConvexPixel()[1] < 5);
+            convex.SetData(data with { Texture = "WhitePixel", Lit = true });
+            var convexLitCommands = DrawConvex();
+            Check(convexLitCommands.Length == 1 && convexLitCommands[0].Lit && convex.Collider is ProjectShockGL.Core.ConvexCollider);
+            var owned = convexLitCommands.Select(command => command.Mesh!).ToArray();
+            convexWorld.Clear();
+            Check(owned.All(mesh => mesh.IsDisposed));
+            Console.WriteLine("PASS: Convex Brush renders face textures, UVs, Lit/Unlit, Cutout/Transparent and mirrored scale, releasing replaced and unloaded meshes");
+        }
+        finally
+        {
+            convexWorld.Clear();
+            convexTextures.Remove("convex-alpha_Jpeg");
+            ProjectShockGL.Environment.Apply(convexEnvironment);
+            Camera.Active.ClearColor = convexClear;
+        }
+    }
     var previewWorld = new World();
     editorProperty.SetValue(null, true);
     try
@@ -1783,6 +1953,138 @@ void Render()
                 Console.WriteLine("PASS: Static batches separate Opaque/Cutout while transparent BrushBox faces sort separately and release GPU resources");
             }
             finally { surfaceBatchWorld.Clear(); }
+            var convexBatchWorld=new World();
+            var savedBatchEditor=Application.IsEditor;
+            try
+            {
+                editorProperty.SetValue(null,false);
+                var brushes=Enumerable.Range(0,4).Select(index=>
+                {
+                    var brush=convexBatchWorld.Spawn<ProjectShockGL.Core.Brush>();
+                    var source=ProjectShockGL.Core.BrushData.CreateBox(new Vector3(.8f));
+                    var hull=ProjectShockGL.Core.BrushHull.Rebuild(source,source.Vertices.Select((v,n)=>n==6?v with {Position=v.Position+new Vector3(.1f,.15f,.05f)}:v).ToArray());
+                    brush.SetData(hull with {Lit=false,Movable=index==3,Faces=hull.Faces.Select((f,n)=>f with
+                    {Settings=f.Settings with {SurfaceMode=n==0?SurfaceMode.Cutout:SurfaceMode.Opaque,AlphaCutoff=.3f,TextureOffset=new Vector2(index*.1f),TextureScale=new Vector2(index+1)}}).ToArray()});
+                    brush.Transform.Position=new Vector3(index*1.1f-1.6f,0,-6);
+                    if(index==1) brush.Transform.Scale=new Vector3(-1,1,1);
+                    return brush;
+                }).ToArray();
+                convexBatchWorld.Update(0,simulate:false);
+                (byte[] Pixels,MeshCommand[] Commands) ConvexFrame(bool batch)
+                {
+                    convexBatchWorld.StaticBatchingEnabled=batch;
+                    surfaceGraphics.BeginDraw(surfaceCamera);
+                    var queue=new RenderQueue();convexBatchWorld.Render(queue,false);
+                    var commands=queue.Commands.OfType<MeshCommand>().ToArray();
+                    queue.Flush(surfaceGraphics);surfaceGraphics.EndDraw();
+                    var pixels=new byte[640*240*4];
+                    unsafe {fixed(byte* p=pixels)gl.ReadPixels(0,0,640,240,PixelFormat.Rgba,PixelType.UnsignedByte,p);}
+                    return(pixels,commands);
+                }
+                var separate=ConvexFrame(false);
+                var combined=ConvexFrame(true);
+                Check(separate.Commands.Length==8 && combined.Commands.Length==4);
+                Check(separate.Pixels.SequenceEqual(combined.Pixels));
+                Check(combined.Commands.Count(command=>command.UseDynamicAmbient)==2);
+                var batches=combined.Commands.Where(command=>!command.UseDynamicAmbient).Select(command=>command.Mesh!).ToArray();
+                var repeated=ConvexFrame(true);
+                Check(repeated.Commands.Where(command=>!command.UseDynamicAmbient).Select(command=>command.Mesh).SequenceEqual(batches));
+                editorProperty.SetValue(null,true);
+                var editorFrame=ConvexFrame(true);
+                Check(editorFrame.Commands.Length==8 && batches.All(mesh=>mesh.IsDisposed));
+                Check(editorFrame.Pixels.SequenceEqual(separate.Pixels));
+                var data=brushes[0].CaptureData();
+                brushes[0].SetData(data with {Faces=data.Faces.Select((face,n)=>n==0?face with {Settings=face.Settings with {SurfaceMode=SurfaceMode.Transparent}}:face).ToArray()});
+                editorProperty.SetValue(null,false);
+                var withGlass=ConvexFrame(true);
+                Check(withGlass.Commands.Any(command=>command.SurfaceMode==SurfaceMode.Transparent));
+                Check(withGlass.Commands.Where(command=>command.SurfaceMode==SurfaceMode.Transparent).All(command=>command.Position!=Vector3.Zero));
+                var aliveMeshes=withGlass.Commands.Select(command=>command.Mesh!).Distinct().ToArray();
+                convexBatchWorld.Clear();Check(aliveMeshes.All(mesh=>mesh.IsDisposed));
+                Console.WriteLine("PASS: Static convex Brush batches preserve face modes, UVs and mirrored pixels, exclude Movable/Transparent, reuse meshes and release GPU resources");
+            }
+            finally {convexBatchWorld.Clear();editorProperty.SetValue(null,savedBatchEditor);}
+            var noDrawWorld=new World();
+            var noDrawEditor=Application.IsEditor;
+            using(var noDrawCamera=Camera.Create())
+            try
+            {
+                noDrawCamera.Orthographic=true;noDrawCamera.OrthoSize=3;noDrawCamera.AspectRatio=640f/240;
+                noDrawCamera.ClearColor=Color.Black;
+                editorProperty.SetValue(null,true);
+                var box=noDrawWorld.Spawn<ProjectShockGL.Core.BrushBox>();box.Lit=false;box.Transform.Position=new(-.8f,0,-3);
+                box.SetFace(ProjectShockGL.Core.BrushFace.PositiveZ,new ProjectShockGL.Core.BrushFaceData {NoDraw=true});
+                var hiddenBrush=noDrawWorld.Spawn<ProjectShockGL.Core.Brush>();hiddenBrush.Transform.Position=new(.8f,0,-3);
+                var shape=ProjectShockGL.Core.BrushData.CreateBox();
+                hiddenBrush.SetData(shape with {Lit=false,Faces=shape.Faces.Select((f,i)=>i==4?f with {Settings=new ProjectShockGL.Core.BrushFaceData {NoDraw=true}}:f).ToArray()});
+                noDrawWorld.Update(0,simulate:false);
+                var boxBounds=box.Collider!.GetWorldBounds();var brushBounds=hiddenBrush.Collider!.GetWorldBounds();
+                (int Indices,byte[] Pixels) NoDrawFrame(bool editor)
+                {
+                    editorProperty.SetValue(null,editor);
+                    gl.DepthMask(true);
+                    surfaceGraphics.BeginDraw(noDrawCamera);
+                    var queue=new RenderQueue();noDrawWorld.Render(queue,false);
+                    var indices=queue.Commands.OfType<MeshCommand>().Sum(command=>command.Mesh!.Indices.Length);
+                    queue.Flush(surfaceGraphics);surfaceGraphics.EndDraw();
+                    var pixels=new byte[640*240*4];unsafe{fixed(byte* p=pixels)gl.ReadPixels(0,0,640,240,PixelFormat.Rgba,PixelType.UnsignedByte,p);}
+                    return(indices,pixels);
+                }
+                var runtime=NoDrawFrame(false);Check(runtime.Indices==60);
+                var editor=NoDrawFrame(true);Check(editor.Indices==72);
+                var markerPath=Path.Combine(Content.Path,"Textures","Editor","NoDraw.jpg");
+                var markerBackup=File.Exists(markerPath)?File.ReadAllBytes(markerPath):null;
+                var markerKey="Editor/NoDraw_Jpeg";
+                convexTextures.TryGetValue(markerKey,out var priorMarker);
+                using(var markerTexture=Texture.CreateSolid(gl,0,255,0,255))
+                try
+                {
+                    if(File.Exists(markerPath)) File.Delete(markerPath);
+                    convexTextures.Remove(markerKey);NoDrawPreview.Reset();
+                    var red=NoDrawFrame(true);
+                    var projection=noDrawCamera.GetViewMatrix()*noDrawCamera.GetProjectionMatrix();
+                    foreach(var position in new[]{box.Transform.Position,hiddenBrush.Transform.Position})
+                    {
+                        ProjectShockGLEditor.GizmoMath.Project(position,projection,new Vector2(640,240),out var p);
+                        var at=((239-(int)p.Y)*640+(int)p.X)*4;
+                        Check(red.Pixels[at]>240 && red.Pixels[at+1]<5 && red.Pixels[at+2]<5);
+                    }
+                    Directory.CreateDirectory(Path.GetDirectoryName(markerPath)!);
+                    File.WriteAllText(markerPath,"GPU texture cache fixture");
+                    convexTextures[markerKey]=markerTexture;NoDrawPreview.Reset();
+                    var marked=NoDrawFrame(true);
+                    foreach(var position in new[]{box.Transform.Position,hiddenBrush.Transform.Position})
+                    {
+                        ProjectShockGLEditor.GizmoMath.Project(position,projection,new Vector2(640,240),out var p);
+                        var at=((239-(int)p.Y)*640+(int)p.X)*4;
+                        Check(marked.Pixels[at]<5 && marked.Pixels[at+1]>240 && marked.Pixels[at+2]<5);
+                    }
+                    Check(box.TextureName=="WhitePixel" && hiddenBrush.CaptureData().Texture=="WhitePixel");
+                    Check(noDrawWorld.PrepareLightmapGeometry().Surfaces.SelectMany(surface=>surface.Materials).All(material=>material.Texture!=markerTexture));
+                }
+                finally
+                {
+                    if(markerBackup!=null) File.WriteAllBytes(markerPath,markerBackup);
+                    else if(File.Exists(markerPath)) File.Delete(markerPath);
+                    if(priorMarker!=null) convexTextures[markerKey]=priorMarker;else convexTextures.Remove(markerKey);
+                    NoDrawPreview.Reset();
+                }
+                var vp=noDrawCamera.GetViewMatrix()*noDrawCamera.GetProjectionMatrix();
+                foreach(var position in new[]{box.Transform.Position,hiddenBrush.Transform.Position})
+                {
+                    ProjectShockGLEditor.GizmoMath.Project(position,vp,new Vector2(640,240),out var screenPoint);
+                    var at=((239-(int)screenPoint.Y)*640+(int)screenPoint.X)*4;
+                    Check(runtime.Pixels[at]<5 && editor.Pixels[at]>240);
+                }
+                Check(NoDrawFrame(false).Indices==60 && NoDrawFrame(true).Indices==72);
+                Check(box.Collider.GetWorldBounds()==boxBounds && hiddenBrush.Collider.GetWorldBounds()==brushBounds);
+                foreach(var face in Enum.GetValues<ProjectShockGL.Core.BrushFace>()) box.SetFace(face,new ProjectShockGL.Core.BrushFaceData {NoDraw=true});
+                var all=hiddenBrush.CaptureData();hiddenBrush.SetData(all with {Faces=all.Faces.Select(f=>f with {Settings=f.Settings with {NoDraw=true}}).ToArray()});
+                Check(NoDrawFrame(false).Indices==0 && NoDrawFrame(false).Indices==0);
+                Check(NoDrawFrame(true).Indices==72);
+                Console.WriteLine("PASS: NoDraw hides Brush/BrushBox triangles and pixels only in game, including batches, preserves collision and rebuilds editor/runtime caches");
+            }
+            finally {noDrawWorld.Clear();editorProperty.SetValue(null,noDrawEditor);}
             Console.WriteLine("PASS: Surface modes preserve opaque/cutout pixels, sort transparent meshes and billboards, avoid transparent depth writes and restore GL state");
         }
         finally
@@ -2184,6 +2486,34 @@ void Render()
         ProjectShockGLEditor.UIEditor.Redo();
         Check(CurrentUI().Root.Children.Count == 2 && CurrentUI().Root.Name == "Branch");
         Console.WriteLine("PASS: UI history restores moves, properties, creation and deletion, ignores cancelled moves and branches independently");
+        var uiShaderName="UIEditorShader-"+Guid.NewGuid().ToString("N");
+        var uiShaderPath=Path.Combine(Content.Path,"Shaders",uiShaderName+".shader");
+        File.WriteAllText(uiShaderPath,"Surface = Unlit\nParameters\n Amount: Float = 1\n Tint: Color = White\nOutputs\n BaseColor = Tint * Amount");
+        try
+        {
+            var oldCount=CurrentUI().Root.Children.Count;
+            EditUI(()=>CurrentUI().Root.Children.Add(new WidgetData { Type="Image",Name="Effect",ShaderAsset=uiShaderName,
+                ShaderParameters=new() { ["Amount"]=.5f,["Tint"]=new Newtonsoft.Json.Linq.JArray(1f,.5f,.2f,1f) } }),50);
+            ProjectShockGLEditor.UIEditor.Undo();
+            Check(CurrentUI().Root.Children.Count==oldCount);
+            ProjectShockGLEditor.UIEditor.Redo();
+            Check(CurrentUI().Root.Children.Last().ShaderAsset==uiShaderName);
+            uiType.GetField("_selected",privateStatic)!.SetValue(null,CurrentUI().Root.Children.Last());
+            uiType.GetField("_rebuild",privateStatic)!.SetValue(null,true);
+            ProjectShockGLEditor.UIEditor.Render(graphics);
+            UIFrame(new Vector2(-100),false);
+            Check(uiType.GetField("_error",privateStatic)!.GetValue(null)==null);
+            EditUI(()=>CurrentUI().Root.Children.Last().ShaderParameters["Amount"]=.25f,51);
+            ProjectShockGLEditor.UIEditor.Undo();
+            Check(Convert.ToSingle(CurrentUI().Root.Children.Last().ShaderParameters["Amount"])==.5f);
+            ProjectShockGLEditor.UIEditor.Redo();
+            Check(Convert.ToSingle(CurrentUI().Root.Children.Last().ShaderParameters["Amount"])==.25f);
+            ProjectShockGLEditor.UIEditor.Undo();
+            ProjectShockGLEditor.UIEditor.Undo();
+            Check(CurrentUI().Root.Children.Count==oldCount);
+        }
+        finally { File.Delete(uiShaderPath); }
+        Console.WriteLine("PASS: UI Editor renders Image shader settings and preview; shader assignment and parameter overrides support Undo/Redo");
         foreach (var handleName in new[] { "Anchor", "Pivot" })
         {
             var edited = CurrentUI().Root.Children[0];
@@ -2683,7 +3013,18 @@ void Render()
             ProjectShockGL.Environment.Apply(new ProjectShockGL.Core.EnvironmentData { AmbientColor = new Color(.2f,0,0), IsFogEnabled = false });
             for (var i = 0; i < 2; i++)
             {
-                var box = bakedWorld.Spawn<ProjectShockGL.Core.BrushBox>();
+                ProjectShockGL.Core.Object box;
+                if(i==0) box=bakedWorld.Spawn<ProjectShockGL.Core.BrushBox>();
+                else
+                {
+                    var convex=bakedWorld.Spawn<ProjectShockGL.Core.Brush>();
+                    var source=ProjectShockGL.Core.BrushData.CreateBox();
+                    convex.SetData(ProjectShockGL.Core.BrushHull.Rebuild(source,source.Vertices.Select((v,n)=>n==6?v with {Position=v.Position+new Vector3(.15f,.2f,.1f)}:v).ToArray()));
+                    convex.Transform.Scale=new Vector3(-1,1,1);
+                    var bakedShape=convex.CaptureData();
+                    convex.SetData(bakedShape with {Faces=bakedShape.Faces.Select((face,n)=>n==0?face with {Settings=face.Settings with {SurfaceMode=SurfaceMode.Cutout,AlphaCutoff=.3f}}:face).ToArray()});
+                    box=convex;
+                }
                 box.Name = "BakedBox_" + i;
                 box.Transform.Position = new Vector3(i == 0 ? -.8f : .8f,0,-3);
             }
@@ -2713,6 +3054,9 @@ void Render()
                 }
                 Check(count > 100);
             }
+            var bakedCommands=new RenderQueue();bakedWorld.Render(bakedCommands,false);
+            Check(bakedCommands.Commands.OfType<MeshCommand>().Count()==2);
+            Check(bakedCommands.Commands.OfType<MeshCommand>().All(command=>command.LightmapTexture!=null && command.Mesh!.LightmapUv.Length>0));
             AssertColor(FrameWorld(bakedWorld),51,0,0); // Current green Ambient is not added a second time.
             bakedWorld.StaticBatchingEnabled = false;
             AssertColor(FrameWorld(bakedWorld),51,0,0);
@@ -2737,6 +3081,15 @@ void Render()
             bakedWorld.ApplyLightmap(null);
             Check(textureHandles.All(handle=>!gl.IsTexture(handle)));
             bakedWorld.Clear();
+            ProjectShockGL.Environment.DynamicAmbientColorEnabled=true;
+            ProjectShockGL.Environment.DynamicAmbientColor=new Color(0,0,.3f);
+            var movingBrush=bakedWorld.Spawn<ProjectShockGL.Core.Brush>();
+            movingBrush.SetData(ProjectShockGL.Core.BrushData.CreateBox() with {Movable=true});
+            movingBrush.Transform.Position=new(0,0,-3);
+            bakedWorld.Update(0,simulate:false);
+            AssertColor(FrameWorld(bakedWorld),0,0,77);
+            bakedWorld.Clear();
+            ProjectShockGL.Environment.DynamicAmbientColorEnabled=false;
             ProjectShockGL.Environment.AmbientColor = new Color(0,0,.3f);
             for(var i=0;i<2;i++) bakedWorld.Details.Add(new ProjectShockGL.Core.DetailPlacement
             {
@@ -3064,6 +3417,58 @@ void Render()
         image.TileScale = 1;
         DrawSlice();
         Check(Math.Abs(SlicePixel(12, 12)[0] - SlicePixel(0, 0)[0]) < 3);
+        // UI ShaderAsset must match ordinary Image sampling/tint/alpha in every image mode.
+        var imageEffect=ProjectShockGL.Core.ShaderAsset.Parse("Surface = Unlit\nFog = On\nParameters\n MainTexture: Texture\n Gain: Float = 1\nOutputs\n BaseColor = Sample(MainTexture, UV) * Gain");
+        var imageEnvironment=ProjectShockGL.Environment.Capture();
+        try
+        {
+            ProjectShockGL.Environment.IsFogEnabled=true;
+            ProjectShockGL.Environment.FogNear=0;
+            ProjectShockGL.Environment.FogFar=.001f;
+            ProjectShockGL.Environment.FogColor=Color.Red;
+            image.Color=new Color(.8f,.6f,.4f,.55f);
+            image.Region=new TextureRegion(sliceTexture,new Vector4(2f/12,2f/12,8f/12,8f/12));
+            var points=(from y in new[]{0,3,7,15,25,32} from x in new[]{0,3,7,15,25,36} select (x,y)).ToArray();
+            foreach(var mode in new[]{ImageDrawMode.Simple,ImageDrawMode.Sliced,ImageDrawMode.Tiled})
+            foreach(var clip in new[]{false,true})
+            foreach(var atlasMode in new[]{false,true})
+            {
+                image.DrawMode=mode;image.TileScale=1.5f;
+                image.Region=atlasMode?new TextureRegion(sliceTexture,new Vector4(2f/12,2f/12,8f/12,8f/12)):null;
+                image.ShaderAsset=null;DrawSlice(clip);
+                var ordinary=points.Select(point=>SlicePixel(point.x,point.y)).ToArray();
+                image.ShaderAsset=imageEffect;DrawSlice(clip);
+                for(var i=0;i<points.Length;i++)
+                {
+                    var pixel=SlicePixel(points[i].x,points[i].y);
+                    Check(pixel.Zip(ordinary[i]).All(pair=>Math.Abs(pair.First-pair.Second)<=2));
+                }
+            }
+            image.DrawMode=ImageDrawMode.Simple;image.Region=null;image.Color=Color.White;
+            image.ShaderAsset=imageEffect;image.ShaderParameters.Set("Gain",.25f);DrawSlice();
+            var dim=SlicePixel(10,10)[0];
+            image.ShaderParameters.Clear();DrawSlice();
+            Check(SlicePixel(10,10)[0]>dim*3);
+            // Custom vertex displacement cannot escape the parent clip or the authored Image rect.
+            image.ShaderAsset=ProjectShockGL.Core.ShaderAsset.Parse("Surface = Unlit\nFog = On\nOutputs\n BaseColor = Color(1)\n VertexPosition = LocalPosition + Vector3(.3, 0, 0)");
+            DrawSlice(clip:true);
+            Check(SlicePixel(25,1).Take(3).All(c=>c<3) && SlicePixel(37,1).Take(3).All(c=>c<3));
+            Check(SlicePixel(15,1)[0]>200);
+            // A scissor set by a surrounding UI pass must be intersected, then restored.
+            graphics.BeginDraw(Camera.Active);graphics.BeginUI(sliceCanvas.Size);
+            gl.Enable(EnableCap.ScissorTest);gl.Scissor(20,200,30,30);
+            sliceCanvas.Draw(graphics);
+            var scissor=new int[4];gl.GetInteger(GetPName.ScissorBox,scissor);
+            Check(gl.IsEnabled(EnableCap.ScissorTest) && scissor.SequenceEqual(new[]{20,200,30,30}));
+            gl.Disable(EnableCap.ScissorTest);graphics.EndUI();graphics.EndDraw();
+            Check(gl.GetError()==GLEnum.NoError);
+        }
+        finally
+        {
+            image.ShaderAsset=null;image.ShaderParameters.Clear();image.Color=Color.White;
+            ProjectShockGL.Environment.Apply(imageEnvironment);
+        }
+        Console.WriteLine("PASS: Image ShaderAsset preserves Simple/Sliced/Tiled atlas sampling, tint/alpha, clipping, shader defaults and GL scissor state");
         Console.WriteLine("PASS: Tiled Image repeats atlas regions and textures, clips partial tiles and saves its mode and scale");
     }
     finally

@@ -16,7 +16,12 @@ public class Level
     public void Validate()
     {
         (Environment ?? new EnvironmentData()).Validate();
-        if (Lightmap != null) DetailAsset.ValidateReference(Lightmap, nameof(Lightmap));
+
+        if (Lightmap != null)
+        {
+            DetailAsset.ValidateReference(Lightmap, nameof(Lightmap));
+        }
+        
         (LightmapSettings ?? new Rendering.LightmapBakeSettings()).Validate();
 
         if (!float.IsFinite(KillY))
@@ -50,6 +55,16 @@ public class Level
 
         foreach (var placeable in Placeables ?? [])
         {
+            if (placeable?.Type == PlaceableType.Brush)
+            {
+                if (placeable.ConvexBrush == null)
+                {
+                    throw new InvalidDataException("Brush placement has no ConvexBrush description.");
+                }
+                
+                placeable.ConvexBrush.Validate();
+            }
+            
             if (placeable?.Guid is { } guid && guid != Guid.Empty && !guids.Add(guid))
             {
                 throw new InvalidDataException($"Map has more than one object with GUID '{guid}'.");

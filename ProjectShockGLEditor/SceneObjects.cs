@@ -43,12 +43,37 @@ public static class SceneObjects
 
     public static Object Create(PlaceableType type, string path = "", System.Numerics.Vector3? position = null)
     {
-        var stem = type == PlaceableType.BrushBox ? "BrushBox" : Path.GetFileName(path.Replace('\\', '/'));
+        var stem = type is PlaceableType.BrushBox or PlaceableType.Brush ? type.ToString() : Path.GetFileName(path.Replace('\\', '/'));
         
         return CreateRecorded(() => EditorLevelManager.CreatePlacement(new Placeable
         {
-            Type = type, Path = path, Name = GetUniqueName(stem), Position = position ?? Vector3.Zero
+            Type = type, Path = path, Name = GetUniqueName(stem), Position = position ?? Vector3.Zero,
+            ConvexBrush = type == PlaceableType.Brush ? BrushData.CreateBox() : null
         }));
+    }
+
+    public static Brush ConvertToBrush(BrushBox source)
+    {
+        ObjectManipulator.Commit();
+        UndoRedo.CommitPending();
+        var action = new BrushConversionAction(source);
+        action.Redo();
+        UndoRedo.Register(action);
+        return (Brush)EditorObjectReference.Get(source).Current;
+    }
+
+    public static Brush[] Slice(Brush brush, Vector3 localPoint, Vector3 localNormal)
+    {
+        ObjectManipulator.Commit();
+        UndoRedo.CommitPending();
+        if (!ProjectShockGL.Application.IsEditor || brush.IsDestroyed ||
+            !ProjectShockGL.Core.Game.Instance.World.GetAllObjects(true).Contains(brush))
+            throw new InvalidOperationException("Slice requires a live Brush in the editor world.");
+        var split=BrushSlice.Split(brush.CaptureData(),localPoint,localNormal);
+        var action=new BrushSliceAction(brush,split.Negative,split.Positive,GetUniqueName(brush.Name+"_Slice"));
+        action.Redo();
+        UndoRedo.Register(action);
+        return Selection.Objects.Cast<Brush>().ToArray();
     }
 
     public static Object Duplicate(Object source)

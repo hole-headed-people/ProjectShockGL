@@ -230,6 +230,9 @@ public static class Inspector
             }
         }
 
+        if (obj is Brush convexBrush)
+            DrawBrush(convexBrush);
+
         if (obj is Entity entity)
         {
             ImGui.Separator();
@@ -426,7 +429,7 @@ public static class Inspector
             
         }
 
-        if (obj is not Entity && obj is not BrushBox)
+        if (obj is not Entity && obj is not BrushBox && obj is not Brush)
         {
             ImGui.Separator();
             ImGui.TextUnformatted("Properties");
@@ -443,22 +446,37 @@ public static class Inspector
 
         DrawSurfaces(obj);
         DrawCollisionLayers(obj);
+        
         if (obj.Collider is { IsDestroyed: false } collider)
         {
+            var friction = collider.Friction;
+            
+            if (ImGui.DragFloat("Friction", ref friction, 0.01f, 0f, float.MaxValue) && float.IsFinite(friction))
+            {
+                collider.Friction = Math.Max(0f, friction);
+                Changed("Friction", false);
+            }
+            
             var surfaceType = collider.SurfaceType;
+            
             ImGui.SetNextItemWidth(Math.Max(80, ImGui.GetContentRegionAvail().X - 145));
+            
             if (ImGui.InputText("SurfaceType", ref surfaceType, 256))
             {
                 collider.SurfaceType = surfaceType;
+                
                 Changed("SurfaceType", false);
             }
+            
             ImGui.SameLine();
             ImGui.SetNextItemWidth(28);
+            
             if (ImGui.BeginCombo("##SurfaceTypeChoices", "", ImGuiComboFlags.NoPreview))
             {
                 var surfaces = new[] { "Default" }.Concat(Settings.GetString("Physics", "Surfaces", "")
                     .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
                     .Distinct(StringComparer.Ordinal);
+                
                 foreach (var surface in surfaces)
                 {
                     if (ImGui.Selectable(surface, collider.SurfaceType == surface) && collider.SurfaceType != surface)
@@ -467,6 +485,7 @@ public static class Inspector
                         Changed("SurfaceType", true);
                     }
                 }
+                
                 ImGui.EndCombo();
             }
         }
@@ -474,9 +493,32 @@ public static class Inspector
         if (obj is Entity)
         {
             ImGui.Separator();
-            if (ImGui.Button("Edit Outputs")) OutputsWindow.Show();
+
+            if (ImGui.Button("Edit Outputs"))
+            {
+                OutputsWindow.Show();
+            }
         }
+        
         PrefabTools.DrawSave();
+
+        if (obj is BrushBox convertBrush)
+        {
+            ImGui.SameLine();
+            ImGui.BeginDisabled(ObjectManipulator.IsDragging);
+            if (ImGui.Button("Convert to Brush"))
+            {
+                Editor.Execute(() => SceneObjects.ConvertToBrush(convertBrush));
+                ImGui.EndDisabled();
+                ImGui.PopID();
+                ImGui.End();
+                return;
+            }
+            ImGui.EndDisabled();
+            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+                ImGui.SetTooltip("Convert BrushBox, preserving its transform, face settings, mobility and physics.");
+
+        }
 
         ImGui.Separator();
 
@@ -587,6 +629,7 @@ public static class Inspector
     private static void DrawMass(Rigidbody body)
     {
         var mass = body.Mass;
+        
         if (ImGui.DragFloat("Mass", ref mass, 0.1f) && float.IsFinite(mass))
         {
             body.Mass = MathF.Max(0.001f, mass);
@@ -594,6 +637,43 @@ public static class Inspector
         }
 
         Finish("RigidbodyMass");
+        
+        var damping = body.AngularDamping;
+        
+        if (ImGui.DragFloat("Angular Damping", ref damping, 0.01f) && float.IsFinite(damping))
+        {
+            body.AngularDamping = MathF.Max(0f, damping);
+            Changed("RigidbodyAngularDamping");
+        }
+        
+        Finish("RigidbodyAngularDamping");
+        
+        ImGui.TextUnformatted("Constraints");
+        
+        DrawConstraintRow(body, "Freeze Position", RigidbodyConstraints.FreezePositionX);
+        DrawConstraintRow(body, "Freeze Rotation", RigidbodyConstraints.FreezeRotationX);
+    }
+
+    private static void DrawConstraintRow(Rigidbody body, string label, RigidbodyConstraints firstAxis)
+    {
+        ImGui.PushID(label);
+        ImGui.TextUnformatted(label);
+        
+        for (var axis = 0; axis < 3; axis++)
+        {
+            ImGui.SameLine();
+            
+            var flag = (RigidbodyConstraints)((int)firstAxis << axis);
+            var enabled = (body.Constraints & flag) != 0;
+            
+            if (ImGui.Checkbox(((char)('X' + axis)).ToString(), ref enabled))
+            {
+                body.Constraints = enabled ? body.Constraints | flag : body.Constraints & ~flag;
+                Changed("RigidbodyConstraints", true);
+            }
+        }
+        
+        ImGui.PopID();
     }
 
     private static void DrawStringArray(Entity entity, PropertyInfo property, string[] entries)
@@ -678,6 +758,116 @@ public static class Inspector
         ImGui.EndDisabled();
     }
 
+    private static void DrawBrush(Brush brush)
+    {
+        var movable = brush.Movable;
+        if (ImGui.Checkbox("Movable", ref movable))
+        {
+            brush.Movable = movable;
+            Changed("Movable", true);
+        }
+        var simulatePhysics = brush.SimulatePhysics;
+        if (ImGui.Checkbox("Simulate physics", ref simulatePhysics))
+        {
+            brush.SimulatePhysics = simulatePhysics;
+            Changed("SimulatePhysics", true);
+        }
+        if (brush.GetComponent<Rigidbody>() is { IsDestroyed: false } body) DrawMass(body);
+        ImGui.Separator();
+        ImGui.TextUnformatted("Properties");
+        
+        var name = brush.Name;
+
+        if (ImGui.InputText("Name", ref name, 128))
+        {
+            brush.Name = name; 
+            Changed("Name");
+        }
+        
+        Finish("Name");
+        
+        var data = brush.CaptureData();
+        
+        ImGui.TextUnformatted($"{data.Vertices.Length} vertices, {data.Faces.Length} faces");
+        
+        var density = data.TextureScale;
+        
+        if (ImGui.DragFloat2("Texture scale", ref density, 0.05f, 0.01f, 1000))
+        {
+            brush.SetData(brush.CaptureData() with { TextureScale = Vector2.Clamp(density, new(.01f), new(1000)) });
+            Changed("TextureScale");
+        }
+        
+        Finish("TextureScale");
+        
+        if (ImGui.BeginCombo("Texture", $"{data.Texture} ({data.TextureFormat})"))
+        {
+            ImGui.SetNextItemWidth(-1);
+            ImGui.InputTextWithHint("##textureSearch", "Search textures...", ref _textureSearch, 256);
+            
+            if ("WhitePixel".Contains(_textureSearch.Trim(), StringComparison.OrdinalIgnoreCase) &&
+                ImGui.Selectable("WhitePixel", data.Texture == "WhitePixel"))
+            {
+                brush.SetData(brush.CaptureData() with { Texture = "WhitePixel", TextureFormat = TextureFormat.Jpeg });
+                Changed("Texture", true);
+            }
+            
+            var directory = Path.Combine(Content.Path, "Textures");
+            var textures = Directory.Exists(directory)
+                ? Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)
+                    .Where(file => Path.GetExtension(file).ToLowerInvariant() is ".png" or ".jpg")
+                    .Select(file => Path.GetRelativePath(directory, file).Replace('\\', '/')).ToArray() : [];
+            
+            AssetFolders.Draw(textures, _textureSearch,
+                path => data.Texture.Replace('\\', '/') == path[..^Path.GetExtension(path).Length] &&
+                    data.TextureFormat == (Path.GetExtension(path).Equals(".png", StringComparison.OrdinalIgnoreCase) ? TextureFormat.Png : TextureFormat.Jpeg),
+                path => Editor.Execute(() =>
+                {
+                    var extension = Path.GetExtension(path);
+                    var texture = path[..^extension.Length];
+                    var format = extension.Equals(".png", StringComparison.OrdinalIgnoreCase) ? TextureFormat.Png : TextureFormat.Jpeg;
+                    _ = Content.LoadTexture(texture, format) ?? throw new FileNotFoundException(path);
+                    brush.SetData(brush.CaptureData() with { Texture = texture, TextureFormat = format });
+                    Changed("Texture", true);
+                }));
+            
+            ImGui.EndCombo();
+        }
+        
+        var color = new Vector4(data.Color.R, data.Color.G, data.Color.B, data.Color.A);
+        
+        if (ImGui.ColorEdit4("Color", ref color))
+        {
+            brush.SetData(brush.CaptureData() with { Color = new(color.X, color.Y, color.Z, color.W) });
+            Changed("Color");
+        }
+        
+        Finish("Color");
+        
+        var lit = data.Lit;
+        
+        if (ImGui.Checkbox("Lit", ref lit))
+        {
+            brush.SetData(brush.CaptureData() with { Lit = lit });
+            Changed("Lit", true);
+        }
+        
+        if (ImGui.Button("Texture..."))
+        {
+            ObjectManipulator.Commit();
+            UndoRedo.CommitPending();
+            BrushTextureWindow.Open = true;
+        }
+        
+        var culling = data.BackfaceCulling;
+        
+        if (ImGui.Checkbox("BackfaceCulling", ref culling))
+        {
+            brush.SetData(brush.CaptureData() with { BackfaceCulling = culling });
+            Changed("BackfaceCulling", true);
+        }
+    }
+
     private static void DrawSurfaces(Object obj)
     {
         if (obj is BrushBox brush)
@@ -686,6 +876,16 @@ public static class Inspector
                 value => brush.SurfaceMode = value, value => brush.AlphaCutoff = value);
             return;
         }
+        if (obj is Brush convexBrush)
+        {
+            var data = convexBrush.CaptureData();
+            
+            DrawSurface("Brush", data.SurfaceMode, data.AlphaCutoff,
+                value => convexBrush.SetData(convexBrush.CaptureData() with { SurfaceMode = value }),
+                value => convexBrush.SetData(convexBrush.CaptureData() with { AlphaCutoff = value }));
+            return;
+        }
+        
         var components = RenderSurfaceData.Components(obj).ToArray();
         
         for (var index = 0; index < components.Length; index++)

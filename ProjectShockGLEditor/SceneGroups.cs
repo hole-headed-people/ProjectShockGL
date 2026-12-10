@@ -171,8 +171,8 @@ public static class SceneGroups
                     var label = target.Detail is { } detail ? Path.GetFileName(detail.AssetPath) + " (Detail)" : target.Object!.Name;
                     if (ImGui.Selectable(label, Selection.Contains(target)))
                     {
-                        if (ImGui.GetIO().KeyCtrl || Input.IsKey(Silk.NET.Input.Key.ControlLeft) ||
-                            Input.IsKey(Silk.NET.Input.Key.ControlRight)) Selection.ToggleTarget(target);
+                        if (ImGui.GetIO().KeyShift || Input.IsKey(Silk.NET.Input.Key.ShiftLeft) ||
+                            Input.IsKey(Silk.NET.Input.Key.ShiftRight)) Selection.ToggleTarget(target);
                         else Selection.SetTarget(target);
                     }
                     ImGui.PopID();

@@ -216,7 +216,7 @@ public static class LevelManager
 
     private static Object CreatePlacement(World world, Placeable? placeable, Guid? guid)
     {
-        if (placeable == null || (placeable.Type is not PlaceableType.BrushBox && string.IsNullOrWhiteSpace(placeable.Path) && !(placeable.Type == PlaceableType.Entity && placeable.AssetId.HasValue)))
+        if (placeable == null || (placeable.Type is not (PlaceableType.BrushBox or PlaceableType.Brush) && string.IsNullOrWhiteSpace(placeable.Path) && !(placeable.Type == PlaceableType.Entity && placeable.AssetId.HasValue)))
         {
             throw new InvalidDataException("A map object has no asset path.");
         }
@@ -237,6 +237,7 @@ public static class LevelManager
             PlaceableType.Entity => Entity.Create(placeable.Path, world, guid, placeable.AssetId),
             PlaceableType.Geometry => Geometry.Create(placeable.Path, world, guid),
             PlaceableType.BrushBox => CreateBrush(world, placeable, guid),
+            PlaceableType.Brush => CreateConvexBrush(world, placeable, guid),
             _ => throw new InvalidDataException($"Unknown object type: {placeable.Type}")
         };
 
@@ -314,6 +315,20 @@ public static class LevelManager
         obj.CompletePlacement();
         
         return obj;
+    }
+
+    private static Brush CreateConvexBrush(World world, Placeable placement, Guid? guid)
+    {
+        var data = placement.ConvexBrush ?? throw new InvalidDataException("Brush placement has no ConvexBrush description.");
+        var faces = BrushMesh.Build(data, placement.Scale);
+        foreach (var texture in faces.Select(face => (face.Texture, face.TextureFormat)).Distinct())
+        {
+            if (texture.Texture != "WhitePixel" && Content.LoadTexture(texture.Texture, texture.TextureFormat) == null)
+                throw new FileNotFoundException($"Brush texture '{texture.Texture}' was not found.");
+        }
+        var brush = world.Spawn<Brush>(guid);
+        brush.SetData(data);
+        return brush;
     }
 
     private static BrushBox CreateBrush(World world, Placeable placement, Guid? guid)

@@ -157,6 +157,14 @@ public static class Palette
             });
         }
 
+        if (ImGui.Button("Create Brush"))
+        {
+            Editor.Execute(() =>
+            {
+                var brush = SceneObjects.Create(PlaceableType.Brush);
+                Editor.Report($"Created: {brush.Name}");
+            });
+        }
         ImGui.End();
     }
 }

@@ -101,6 +101,105 @@ Run("Shader document preserves source, supports existing Save and Save As, draft
     Throws(()=>document.Text=new string('x',ShaderAssetDocument.MaximumLength+1));
     Check(document.Text==before && document.FilePath==copy);
 });
+Run("Shader function documents support New/Open/Save/Save As and unsaved validation", () =>
+{
+    var directory=Path.Combine(testRoot,"LibraryDocuments");
+    var document=new ShaderAssetDocument(directory);
+    document.New(ShaderDocumentKind.FunctionLibrary);
+    Check(document.IsFunctionLibrary && document.Extension==".shaderfunctions" && document.FilePath==null && !document.IsDirty);
+    var unsavedPath=document.SourceName;
+    var libraries=ShaderFunctionLibraries.LoadDirectory(directory,unsavedPath,document.Text);
+    libraries.Validate();
+    Check(!Directory.Exists(directory) && libraries.FunctionNames.Contains("MyFunction"));
+    document.Text+="\n// русский комментарий\n";
+    var original=Path.Combine(directory,"Nested","Shared.shaderfunctions");
+    document.Save(original);
+    Check(document.FilePath==original && !document.IsDirty && File.ReadAllText(original)==document.Text);
+    document.Text+="// changed\n";
+    document.Save(document.FilePath!);
+    Check(File.ReadAllText(original).EndsWith("// changed\n"));
+    var copy=Path.Combine(directory,"Copy.shaderfunctions");
+    document.Save(copy);
+    Check(document.FilePath==copy && !document.IsDirty && File.ReadAllText(copy)==document.Text);
+    document.New();
+    Check(!document.IsFunctionLibrary && document.Extension==".shader");
+    document.Open(original);
+    Check(document.IsFunctionLibrary && document.FilePath==original);
+    var before=document.Text;
+    Throws(()=>document.Save(Path.Combine(directory,"Wrong.shader")));
+    Throws(()=>document.Open(Path.Combine(directory,"Missing.shaderfunctions")));
+    Check(document.IsFunctionLibrary && document.FilePath==original && document.Text==before);
+    document.Text="Functions\n Broken(): Float\n {\n return Missing\n }\n";
+    document.Save(original); // Draft saving remains independent of Compile.
+    document.New();
+    document.Open(original);
+    Check(document.IsFunctionLibrary && document.Text.Contains("Missing") && !document.IsDirty);
+    // The in-memory version replaces, rather than adds to, the broken file.
+    File.Delete(copy);
+    var corrected="Functions\n Corrected(): Float\n {\n return 1.0\n }\n";
+    ShaderFunctionLibraries.LoadDirectory(directory,document.SourceName,corrected).Validate();
+    Check(File.ReadAllText(original).Contains("Missing"));
+    Throws(()=>ShaderFunctionLibraries.LoadDirectory(directory,Path.Combine(testRoot,"Outside.shaderfunctions"),corrected));
+    Throws(()=>ShaderFunctionLibraries.LoadDirectory(directory,sourcePath:original));
+    document.Text=corrected;
+    document.DiscardChanges();
+    Check(document.Text.Contains("Missing") && !document.IsDirty);
+});
+Run("Image shader JSON preserves typed overrides and rejects Lit/invalid parameters without needing GPU", () =>
+{
+    var directory=Path.Combine(Content.Path,"Shaders");
+    Directory.CreateDirectory(directory);
+    var shaderName="EditorImageShader";
+    File.WriteAllText(Path.Combine(directory,shaderName+".shader"),"""
+Surface = Unlit
+Fog = On
+Parameters
+ Gain: Float = 1
+ Flag: Bool = false
+ Index: Int = 0
+ Shift: Vector2 = Vector2(0, 0)
+ Axis: Vector3 = Vector3(0, 0, 0)
+ Tint: Color = White
+ ExtraTexture: Texture
+Outputs
+ BaseColor = Color(1)
+""");
+    var canvas=new ProjectShockGL.UI.Canvas();
+    try
+    {
+        var image=canvas.Add<ProjectShockGL.UI.Image>();
+        image.ShaderAsset=Content.LoadShaderAsset(shaderName);
+        image.ShaderParameters.Set("Gain",.25f);
+        image.ShaderParameters.Set("Flag",true);
+        image.ShaderParameters.Set("Index",2);
+        image.ShaderParameters.Set("Shift",new Vector2(.1f,.2f));
+        image.ShaderParameters.Set("Axis",new Vector3(1,2,3));
+        image.ShaderParameters.Set("Tint",new Color(.2f,.4f,.6f,.8f));
+        image.ShaderParameters.Set("ExtraTexture","Other");
+        var asset=ProjectShockGL.UI.UIAsset.Capture(image);
+        Check(asset.Root.ShaderAsset==shaderName && asset.Root.ShaderParameters.Count==7);
+        var json=JsonConvert.SerializeObject(asset,JsonHelper.GetSettings());
+        var loaded=JsonConvert.DeserializeObject<ProjectShockGL.UI.UIAsset>(json,JsonHelper.GetSettings())!;
+        var restored=(ProjectShockGL.UI.Image)loaded.Instantiate(canvas);
+        Check(ReferenceEquals(restored.ShaderAsset,image.ShaderAsset));
+        var values=restored.ShaderParameters.Values.ToDictionary(p=>p.Key,p=>p.Value);
+        Check((float)values["Gain"]==.25f && (int)values["Flag"]==1 && (int)values["Index"]==2);
+        Check((Vector2)values["Shift"]==new Vector2(.1f,.2f) && (Vector3)values["Axis"]==new Vector3(1,2,3));
+        Check((Vector4)values["Tint"]==new Vector4(.2f,.4f,.6f,.8f) && (string)values["ExtraTexture"]=="Other");
+        Throws(()=>image.ShaderAsset=ShaderAsset.Parse("Surface = Lit"));
+        loaded.Root.ShaderParameters["Gain"]="invalid";
+        Throws(()=>loaded.Instantiate(canvas));
+        loaded.Root.ShaderParameters=new() { ["Unknown"]=1 };
+        Throws(()=>loaded.Instantiate(canvas));
+        var legacy=new ProjectShockGL.UI.UIAsset { Root=new() { Type="Image" } };
+        Check(((ProjectShockGL.UI.Image)legacy.Instantiate(canvas)).ShaderAsset==null);
+        loaded.Root.ShaderAsset=null;
+        Throws(()=>loaded.Instantiate(canvas));
+        image.ShaderAsset=null;
+        Check(ProjectShockGL.UI.UIAsset.Capture(image).Root.ShaderParameters.Count==0);
+    }
+    finally { canvas.Destroy(); }
+});
 Run("Game launch arguments override startup and Content for one process without rewriting settings", () =>
 {
     var directory = Path.Combine(testRoot, "Launch Content");
@@ -4129,6 +4228,55 @@ Run("World lightmap preparation includes hidden static brushes and ignores movab
     finally { World.HiddenEditorGroups.Remove("LightmapHidden"); world.Clear(); }
 });
 
+Run("Convex Brush contributes bake UVs, per-face materials and shadows while movable Brush is excluded", () =>
+{
+    var environment=Environment.Capture();var world=new World();
+    try
+    {
+        Environment.AmbientColor=Color.Black;Environment.SkyLightingEnabled=false;
+        var wall=world.Spawn<Brush>();wall.SetData(BrushData.CreateBox(new Vector3(3,.2f,3)));
+        wall.Transform.Position=new(0,2,0);
+        var data=wall.CaptureData();
+        wall.SetData(data with {Faces=data.Faces.Select((f,i)=>i==0?f with {Settings=new BrushFaceData
+        {SurfaceMode=ProjectShockGL.Rendering.SurfaceMode.Cutout,AlphaCutoff=.3f,TextureScale=new(2,3),TextureOffset=new(.1f,.2f)}}:f).ToArray()});
+        var noDrawData=wall.CaptureData();
+        wall.SetData(noDrawData with {Faces=noDrawData.Faces.Select(face=>face with {Settings=face.Settings with {NoDraw=true}}).ToArray()});
+        world.HiddenEditorObjects.Add(wall.Guid);
+        var moving=world.Spawn<Brush>();moving.Movable=true;moving.Transform.Position=new(10,0,0);
+        var light=world.Spawn<Light>();light.Mode=LightMode.Baked;light.Transform.Position=new(0,4,0);light.Radius=10;light.Intensity=2;
+        var options=new ProjectShockGL.Rendering.LightmapPreparationOptions {AtlasSize=64,SurfaceSize=32,Padding=1};
+        var geometry=world.PrepareLightmapGeometry(options);
+        Check(geometry.Surfaces.Count==1 && geometry.Surfaces[0].Id.ObjectId==wall.Guid);
+        var surface=geometry.Surfaces[0];
+        Check(surface.Materials.Count==6 && surface.Materials[0].SurfaceMode==ProjectShockGL.Rendering.SurfaceMode.Cutout && surface.Materials[0].AlphaCutoff==.3f);
+        Check(surface.TriangleMaterials.Count==12 && surface.Mesh.LightmapUv.Length==surface.Mesh.Vertices.Length/8);
+        Check(surface.Mesh.LightmapUv.ToArray().All(uv=>uv.X>=0 && uv.Y>=0 && uv.X<=1 && uv.Y<=1));
+        var input=ProjectShockGL.Rendering.DirectLightBaker.Capture(world,geometry);
+        Check(ProjectShockGL.Rendering.DirectLightBaker.Sample(input,Vector3.Zero,Vector3.UnitY).Length()<.0001f);
+        wall.Movable=true;
+        var unblocked=ProjectShockGL.Rendering.DirectLightBaker.Capture(world,world.PrepareLightmapGeometry(options));
+        Check(ProjectShockGL.Rendering.DirectLightBaker.Sample(unblocked,Vector3.Zero,Vector3.UnitY).X>.1f);
+        wall.Movable=false;
+        var bake=ProjectShockGL.Rendering.DirectLightBaker.Bake(ProjectShockGL.Rendering.DirectLightBaker.Capture(world,world.PrepareLightmapGeometry(options)));
+        Check(bake.Pages.Count>0 && bake.Pages.Any(page=>page.Pixels.ToArray().Any(pixel=>pixel.Length()>.1f)));
+    }
+    finally {world.Clear();Environment.Apply(environment);}
+});
+Run("Baked GI bounces surface colour from convex Brush", () =>
+{
+    var environment=Environment.Capture();var world=new World();
+    try
+    {
+        Environment.AmbientColor=Color.Black;Environment.SkyLightingEnabled=true;Environment.SkyColor=Color.White;Environment.SkyLightingIntensity=1;
+        var floor=world.Spawn<Brush>();floor.SetData(BrushData.CreateBox(new Vector3(8,.1f,8)) with {Color=Color.Red});
+        floor.Transform.Position=new(0,-.05f,0);
+        var ceiling=world.Spawn<BrushBox>();ceiling.Size=new(2,.1f,2);ceiling.Transform.Position=new(0,2.05f,0);
+        var input=ProjectShockGL.Rendering.DirectLightBaker.Capture(world,world.PrepareLightmapGeometry(new ProjectShockGL.Rendering.LightmapPreparationOptions {AtlasSize=64,SurfaceSize=16,Padding=1}));
+        var result=ProjectShockGL.Rendering.DirectLightBaker.SampleWithIndirect(input,new(0,2,0),-Vector3.UnitY,new ProjectShockGL.Rendering.DirectLightBakeOptions {BounceCount=1,IndirectSamples=512});
+        Check(result.X>.05f && result.Y==0 && result.Z==0);
+    }
+    finally {world.Clear();Environment.Apply(environment);}
+});
 Run("Baked direct lighting matches Lit attenuation, Spot cones and Directional light, ignores Realtime lights and snapshots state", () =>
 {
     var ambient = Environment.AmbientColor;
@@ -4330,6 +4478,179 @@ Run("Lightmap packages preserve HDR pixels, UV templates, identities and map ref
         }
         if (File.Exists(map)) File.Delete(map);
     }
+});
+
+Run("Sky lighting bakes with zero bounces, respects occlusion and captures immutable settings", () =>
+{
+    var before = Environment.Capture();
+    var world = new World();
+    try
+    {
+        Environment.AmbientColor = Color.Black;
+        Environment.SkyColorEnabled = false; // Lighting does not depend on the background toggle.
+        Environment.SkyLightingEnabled = true;
+        Environment.SkyColor = new Color(.2f, .4f, .6f);
+        Environment.SkyLightingIntensity = 2f;
+        ProjectShockGL.Rendering.DirectLightBakeInput Capture() => ProjectShockGL.Rendering.DirectLightBaker.Capture(world,
+            world.PrepareLightmapGeometry(new ProjectShockGL.Rendering.LightmapPreparationOptions
+            { AtlasSize = 64, SurfaceSize = 16, Padding = 1 }));
+        var empty = Capture();
+        var expected = new Vector3(.4f, .8f, 1.2f);
+        Check(empty.Lights.Count == 0 && empty.SkyLighting == expected);
+        Check(Vector3.Distance(ProjectShockGL.Rendering.DirectLightBaker.Sample(empty, Vector3.Zero, Vector3.UnitY), expected) < .0001f);
+        Check(ProjectShockGL.Rendering.DirectLightBaker.Sample(empty, Vector3.Zero, -Vector3.UnitY) == Vector3.Zero);
+        var side = ProjectShockGL.Rendering.DirectLightBaker.Sample(empty, Vector3.Zero, Vector3.UnitX);
+        Check(side.X > .1f && side.X < .3f);
+        var zero = ProjectShockGL.Rendering.DirectLightBaker.SampleWithIndirect(empty, Vector3.Zero, Vector3.UnitY,
+            new ProjectShockGL.Rendering.DirectLightBakeOptions { BounceCount = 0, IndirectSamples = 64 });
+        Check(Vector3.Distance(zero, expected) < .0001f);
+        var noDouble = ProjectShockGL.Rendering.DirectLightBaker.SampleWithIndirect(empty, Vector3.Zero, Vector3.UnitY,
+            new ProjectShockGL.Rendering.DirectLightBakeOptions { BounceCount = 2, IndirectSamples = 64 });
+        Check(noDouble == zero);
+        Environment.SkyLightingEnabled = false;
+        Check(Capture().SkyLighting == Vector3.Zero);
+        Check(empty.SkyLighting == expected);
+        Environment.SkyLightingEnabled = true;
+        Environment.SkyLightingIntensity = 0f;
+        Check(Capture().SkyLighting == Vector3.Zero);
+        Environment.SkyLightingIntensity = 2f;
+        var roof = world.Spawn<BrushBox>();
+        roof.Size = new Vector3(100, .1f, 100);
+        roof.Transform.Position = new Vector3(0, 2, 0);
+        roof.Lit = false;
+        Check(ProjectShockGL.Rendering.DirectLightBaker.Sample(Capture(), Vector3.Zero, Vector3.UnitY) == Vector3.Zero);
+        roof.SurfaceMode = ProjectShockGL.Rendering.SurfaceMode.Transparent;
+        Check(Vector3.Distance(ProjectShockGL.Rendering.DirectLightBaker.Sample(Capture(), Vector3.Zero, Vector3.UnitY), expected) < .0001f);
+        roof.Destroy();
+        var floor = world.Spawn<BrushBox>();
+        floor.Size = new Vector3(4, .1f, 4);
+        floor.Transform.Position = new Vector3(0, -.05f, 0);
+        var input = Capture();
+        var options = new ProjectShockGL.Rendering.DirectLightBakeOptions { BounceCount = 0, IndirectSamples = 0 };
+        var baked = ProjectShockGL.Rendering.DirectLightBaker.Bake(input, options);
+        var again = ProjectShockGL.Rendering.DirectLightBaker.Bake(input, options);
+        Check(baked.ShadowRays > 0 && baked.IndirectRays == 0);
+        Check(baked.Pages[0].Pixels.Span.SequenceEqual(again.Pages[0].Pixels.Span));
+        Check(baked.Pages.Any(page => page.Pixels.ToArray().Any(pixel => pixel.Z > 1f)));
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        Throws(() => ProjectShockGL.Rendering.DirectLightBaker.Bake(input, options, cancellation.Token));
+    }
+    finally { world.Clear(); Environment.Apply(before); }
+});
+
+Run("Sky GI transfers reflected surface colors without Baked lights", () =>
+{
+    var before = Environment.Capture();
+    var world = new World();
+    try
+    {
+        Environment.AmbientColor = Color.Black;
+        Environment.SkyLightingEnabled = true;
+        Environment.SkyColor = Color.White;
+        Environment.SkyLightingIntensity = 1f;
+        var floor = world.Spawn<BrushBox>();
+        floor.Size = new Vector3(8, .1f, 8);
+        floor.Transform.Position = new Vector3(0, -.05f, 0);
+        floor.Color = Color.Red;
+        var ceiling = world.Spawn<BrushBox>();
+        ceiling.Size = new Vector3(2, .1f, 2);
+        ceiling.Transform.Position = new Vector3(0, 2.05f, 0);
+        var point = new Vector3(0, 2, 0);
+        ProjectShockGL.Rendering.DirectLightBakeInput Capture() => ProjectShockGL.Rendering.DirectLightBaker.Capture(world,
+            world.PrepareLightmapGeometry(new ProjectShockGL.Rendering.LightmapPreparationOptions
+            { AtlasSize = 64, SurfaceSize = 16, Padding = 1 }));
+        var input = Capture();
+        var options = new ProjectShockGL.Rendering.DirectLightBakeOptions { BounceCount = 1, IndirectSamples = 512 };
+        Check(ProjectShockGL.Rendering.DirectLightBaker.Sample(input, point, -Vector3.UnitY) == Vector3.Zero);
+        var red = ProjectShockGL.Rendering.DirectLightBaker.SampleWithIndirect(input, point, -Vector3.UnitY, options);
+        Check(red.X > .05f && red.Y == 0f && red.Z == 0f);
+        Check(ProjectShockGL.Rendering.DirectLightBaker.SampleWithIndirect(input, point, -Vector3.UnitY, options) == red);
+        floor.Color = Color.Blue;
+        var blue = ProjectShockGL.Rendering.DirectLightBaker.SampleWithIndirect(Capture(), point, -Vector3.UnitY, options);
+        Check(blue.Z > .05f && blue.X == 0f && blue.Y == 0f);
+        floor.Color = Color.Black;
+        Check(ProjectShockGL.Rendering.DirectLightBaker.SampleWithIndirect(Capture(), point, -Vector3.UnitY, options) == Vector3.Zero);
+        floor.Color = Color.Red;
+        var roof = world.Spawn<BrushBox>();
+        roof.Lit = false;
+        roof.Size = new Vector3(100, .1f, 100);
+        roof.Transform.Position = new Vector3(0, 3, 0);
+        // Close the sides too: a finite roof alone still admits sky near the horizon.
+        foreach (var side in new[] { -1f, 1f })
+        {
+            var wallX = world.Spawn<BrushBox>();
+            wallX.Size = new Vector3(.1f, 3f, 8.2f);
+            wallX.Transform.Position = new Vector3(side * 4f, 1.5f, 0);
+            wallX.Lit = false;
+            var wallZ = world.Spawn<BrushBox>();
+            wallZ.Size = new Vector3(8.2f, 3f, .1f);
+            wallZ.Transform.Position = new Vector3(0, 1.5f, side * 4f);
+            wallZ.Lit = false;
+        }
+        Check(ProjectShockGL.Rendering.DirectLightBaker.SampleWithIndirect(Capture(), point, -Vector3.UnitY, options) == Vector3.Zero);
+    }
+    finally { world.Clear(); Environment.Apply(before); }
+});
+
+RunScene("Sky lighting settings roundtrip, validate and invalidate bake signatures", () =>
+{
+    var before = Environment.Capture();
+    var path = Path.Combine(testRoot, "SkyLighting.level");
+    try
+    {
+        Environment.SkyLightingEnabled = true;
+        Environment.SkyLightingIntensity = 1.75f;
+        Environment.SkyColor = new Color(.2f, .3f, .4f);
+        EditorLevelManager.SaveCurrentLevel(path);
+        Environment.Reset();
+        EditorLevelManager.OpenLevel(path);
+        Check(Environment.SkyLightingEnabled && Environment.SkyLightingIntensity == 1.75f);
+        Check(Environment.SkyColor.Equals(new Color(.2f, .3f, .4f)));
+        var captureEnvironment = typeof(EnvironmentWindow).GetMethod("Capture",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        var applyEnvironment = typeof(EnvironmentWindow).GetMethod("Apply",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        var undoState = (string)captureEnvironment.Invoke(null, null)!;
+        Environment.SkyLightingEnabled = false;
+        Environment.SkyLightingIntensity = .5f;
+        var redoState = (string)captureEnvironment.Invoke(null, null)!;
+        UndoRedo.Clear();
+        UndoRedo.RecordEdit(new object(), "SkyLighting", undoState, redoState,
+            state => applyEnvironment.Invoke(null, new object[] { state }), false);
+        UndoRedo.Undo();
+        Check(Environment.SkyLightingEnabled && Environment.SkyLightingIntensity == 1.75f);
+        UndoRedo.Redo();
+        Check(!Environment.SkyLightingEnabled && Environment.SkyLightingIntensity == .5f);
+        applyEnvironment.Invoke(null, new object[] { undoState });
+        UndoRedo.Clear();
+        var method = typeof(LightmapBakeWindow).GetMethod("Signature",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        string Signature() => (string)method.Invoke(null, null)!;
+        var initial = Signature();
+        Environment.SkyLightingIntensity = 2f;
+        Check(Signature() != initial);
+        Environment.SkyLightingIntensity = 1.75f;
+        Check(Signature() == initial);
+        Environment.SkyColor = Color.White;
+        Check(Signature() != initial);
+        Environment.SkyColor = new Color(.2f, .3f, .4f);
+        Environment.SkyLightingEnabled = false;
+        Check(Signature() != initial);
+        var legacy = JsonConvert.DeserializeObject<EnvironmentData>("{}", JsonHelper.GetSettings())!;
+        Check(!legacy.SkyLightingEnabled && legacy.SkyLightingIntensity == 1f);
+        Environment.Apply(legacy);
+        Check(!Environment.SkyLightingEnabled);
+        foreach (var invalid in new[] { -1f, float.NaN, float.PositiveInfinity })
+        {
+            Throws(() => new EnvironmentData { SkyLightingIntensity = invalid }.Validate());
+            Throws(() => Environment.SkyLightingIntensity = invalid);
+        }
+        Throws(() => new EnvironmentData { SkyLightingEnabled = true, SkyColor = new Color(-1, 0, 0) }.Validate());
+        Throws(() => new EnvironmentData { SkyLightingEnabled = true, SkyLightingIntensity = float.MaxValue,
+            SkyColor = new Color(2, 0, 0) }.Validate());
+    }
+    finally { Environment.Apply(before); if (File.Exists(path)) File.Delete(path); }
 });
 
 Run("One-bounce GI transfers surface tint into a directly unlit ceiling, stops at occluders and never reflects Ambient", () =>
@@ -4555,6 +4876,50 @@ RunScene("Dynamic ambient settings roundtrip in maps, preserve legacy defaults a
     finally {Environment.Apply(before);if(File.Exists(path))File.Delete(path);}
 });
 
+RunScene("Convex Brush roundtrips in levels and prefabs with original identities and independent data", () =>
+{
+    var world = Game.Instance.World;
+    var data = BrushData.CreateBox(new Vector3(2, 3, 4)) with { Lit = false, Color = new Color(.2f, .4f, .6f) };
+    var brush = world.Spawn<Brush>();
+    brush.SetData(data);
+    brush.Name = "Convex";
+    brush.Collider!.Friction = 1.25f;
+    brush.Collider.SurfaceType = "Metal";
+    brush.Transform.Position = new Vector3(3, 2, 1);
+    brush.Transform.Scale = new Vector3(2, 1, 1);
+    var level = EditorLevelManager.CaptureLevel(new[] { brush });
+    var placement = level.Placeables.Single();
+    Check(placement.Type == PlaceableType.Brush && placement.Brush == null && placement.ConvexBrush != null);
+    var snapshot = JsonConvert.SerializeObject(brush.CaptureData(), JsonHelper.GetSettings());
+    var copy = (Brush)LevelManager.CreateObject(world, placement);
+    Check(JsonConvert.SerializeObject(copy.CaptureData(), JsonHelper.GetSettings()) == snapshot);
+    Check(copy.Transform.Position == brush.Transform.Position && copy.Transform.Scale == brush.Transform.Scale);
+    var duplicates = Prefab.InstantiateAll(new PrefabData { Placeables = [placement] }, world).Cast<Brush>().ToArray();
+    Check(duplicates.Length == 1 && duplicates[0].Guid != brush.Guid);
+    Check(duplicates[0].CaptureData().Faces[0].Id == data.Faces[0].Id);
+    var edited = duplicates[0].CaptureData();
+    edited = edited with { Color = Color.Red };
+    duplicates[0].SetData(edited);
+    Check(brush.CaptureData().Color.Equals(data.Color));
+    var path = Path.Combine(testRoot, "ConvexBrush.level");
+    try
+    {
+        EditorLevelManager.SaveLevel(level, path);
+        EditorLevelManager.OpenLevel(path);
+        var loaded = Game.Instance.World.FindAll<Brush>().Single();
+        Check(loaded.Guid == brush.Guid);
+        Check(JsonConvert.SerializeObject(loaded.CaptureData(), JsonHelper.GetSettings()) == snapshot);
+        Check(loaded.Collider is ConvexCollider);
+        Check(loaded.Collider!.Friction == 1.25f && loaded.Collider.SurfaceType == "Metal");
+        var previous = Game.Instance.World.GetAllObjects(true);
+        Throws(() => LevelManager.Load(new Level { Placeables = [new Placeable { Type = PlaceableType.Brush }] }));
+        Check(Game.Instance.World.GetAllObjects(true).SequenceEqual(previous));
+        var invalid = new Placeable { Name = "Invalid", Type = PlaceableType.Brush, ConvexBrush = new BrushData() };
+        Throws(() => Prefab.InstantiateAll(new PrefabData { Placeables = [placement, invalid] }, Game.Instance.World));
+        Check(Game.Instance.World.GetAllObjects(true).SequenceEqual(previous));
+    }
+    finally { if (File.Exists(path)) File.Delete(path); }
+});
 Run("BrushBox dimensions keep collider and transformed bounds aligned", () =>
 {
     EditorLevelManager.NewLevel();
@@ -5360,13 +5725,500 @@ Run("A failed history action remains available instead of being lost", () =>
     UndoRedo.Clear();
 });
 
+RunScene("Brush conversion preserves identity, face settings, folders and history across replacement", () =>
+{
+    var world = Game.Instance.World;
+    var box = (BrushBox)SceneObjects.Create(PlaceableType.BrushBox);
+    var reference = EditorObjectReference.Get(box);
+    box.Name = "DoorFrame";
+    box.Size = new(2, 3, 4);
+    box.TextureScale = 2;
+    box.Color = new(.2f, .4f, .6f, .8f);
+    box.Lit = false;
+    box.SurfaceMode = ProjectShockGL.Rendering.SurfaceMode.Transparent;
+    box.SetFace(BrushFace.NegativeZ, new BrushFaceData
+    {
+        Texture = "WhitePixel", TextureScale = new Vector2(3, 4), TextureOffset = new(.25f, -.5f),
+        SurfaceMode = ProjectShockGL.Rendering.SurfaceMode.Cutout, AlphaCutoff = .3f
+    });
+    box.Transform.Position = new(1, 2, 3);
+    box.Transform.Rotation = Quaternion.CreateFromYawPitchRoll(.2f, .4f, .6f);
+    box.Transform.Scale = new(-2, 3, .5f);
+    box.Layer = 2; box.CollidesWith = 7;
+    box.Collider!.Friction = 1.3f; box.Collider.SurfaceType = "Metal";
+    box.EditorGroups.Add("Architecture");
+    var folder = SceneFolders.Create("Structure");
+    SceneFolders.MoveSelected(folder);
+    SceneFolders.SetVisible(folder, false);
+    var before = InspectorState.Capture(box);
+    var guid = box.Guid;
+    var index = Array.IndexOf(world.GetAllObjects(true), box);
+    RecordInspector(box, "Name", () => box.Name = "Renamed");
+    var renamed = InspectorState.Capture(box);
+    var brush = SceneObjects.ConvertToBrush(box);
+    Check(box.IsDestroyed && brush.Guid == guid && Selection.Object == brush && reference.Current == brush);
+    Check(Array.IndexOf(world.GetAllObjects(true), brush) == index && !brush.IsEditorVisible);
+    Check(SceneFolders.Capture().Single().ObjectIds.Contains(guid) && brush.EditorGroups.Contains("Architecture"));
+    var data = brush.CaptureData();
+    Check(data.Vertices.Length == 8 && data.Faces.Length == 6 && data.TextureScale == new Vector2(2));
+    Check(data.Faces[5].Settings == box.CaptureFaces()[BrushFace.NegativeZ]);
+    Check(data.Color.Equals(box.Color) && data.Lit == box.Lit && data.SurfaceMode == box.SurfaceMode);
+    Check(brush.GetLocalBounds() == (new Vector3(-1, -1.5f, -2), new Vector3(1, 1.5f, 2)));
+    Check(brush.Collider is ConvexCollider && brush.Collider.Friction == 1.3f && brush.Collider.SurfaceType == "Metal");
+    var converted = InspectorState.Capture(brush);
+    UndoRedo.Undo();
+    Check(reference.Current is BrushBox && reference.Current.Guid == guid && InspectorState.Capture(reference.Current) == renamed);
+    UndoRedo.Undo();
+    Check(InspectorState.Capture(reference.Current) == before);
+    UndoRedo.Redo(); UndoRedo.Redo();
+    Check(reference.Current is Brush && InspectorState.Capture(reference.Current) == converted);
+    SceneObjects.Delete(reference.Current); UndoRedo.Undo(); UndoRedo.Undo();
+    Check(reference.Current is BrushBox && InspectorState.Capture(reference.Current) == renamed);
+    UndoRedo.Redo(); UndoRedo.Redo();
+    Check(reference.Current.IsDestroyed);
+});
+
+RunScene("Convert to Brush preserves movable mode, Rigidbody settings and reversible restoration", () =>
+{
+    foreach(var simulate in new[]{false,true})
+    {
+        EditorLevelManager.NewLevel();
+        var box=(BrushBox)SceneObjects.Create(PlaceableType.BrushBox);
+        box.Movable=true;box.SimulatePhysics=simulate;
+        if(box.GetComponent<Rigidbody>() is {} body)
+        {
+            body.Mass=4;body.AngularDamping=1.5f;
+            body.Constraints=RigidbodyConstraints.FreezeRotationX|RigidbodyConstraints.FreezeRotationZ;
+        }
+        box.Collider!.Friction=1.4f;box.Collider.SurfaceType="Metal";
+        var before=InspectorState.Capture(box);
+        UndoRedo.Clear();
+        var reference=EditorObjectReference.Get(box);
+        var brush=SceneObjects.ConvertToBrush(box);
+        Check(brush.Movable && !brush.IsStatic && brush.SimulatePhysics==simulate);
+        if(simulate)
+        {
+            var convertedBody=brush.GetComponent<Rigidbody>()!;
+            Check(convertedBody.Mass==4 && convertedBody.AngularDamping==1.5f && convertedBody.Constraints==(RigidbodyConstraints.FreezeRotationX|RigidbodyConstraints.FreezeRotationZ));
+        }
+        Check(brush.Collider!.Friction==1.4f && brush.Collider.SurfaceType=="Metal");
+        var after=InspectorState.Capture(brush);
+        for(var i=0;i<3;i++)
+        {
+            UndoRedo.Undo();
+            Check(reference.Current is BrushBox && InspectorState.Capture(reference.Current)==before);
+            UndoRedo.Redo();Check(reference.Current is Brush && InspectorState.Capture(reference.Current)==after);
+        }
+    }
+});
+
+RunScene("Brush mobility and physics survive Inspector undo, levels, prefabs, duplication and Slice", () =>
+{
+    var brush=(Brush)SceneObjects.Create(PlaceableType.Brush);
+    Check(brush.IsStatic && !brush.Movable && !brush.SimulatePhysics);
+    var before=InspectorState.Capture(brush);
+    RecordInspector(brush,"Physics",()=>
+    {
+        brush.SimulatePhysics=true;
+        var body=brush.GetComponent<Rigidbody>()!;
+        body.Mass=3;body.AngularDamping=2;body.Constraints=RigidbodyConstraints.FreezeRotation;
+    });
+    var after=InspectorState.Capture(brush);
+    UndoRedo.Undo();Check(InspectorState.Capture(brush)==before && brush.GetComponent<Rigidbody>()==null);
+    UndoRedo.Redo();Check(InspectorState.Capture(brush)==after && brush.Movable);
+    var bodyInstance=brush.GetComponent<Rigidbody>();
+    brush.SetData(brush.CaptureData());brush.SimulatePhysics=true;
+    Check(brush.GetComponent<Rigidbody>()==bodyInstance);
+    RecordInspector(brush,"Movable",()=>brush.Movable=false);
+    Check(brush.IsStatic && !brush.SimulatePhysics && brush.GetComponent<Rigidbody>()==null);
+    UndoRedo.Undo();Check(InspectorState.Capture(brush)==after);
+    var level=JsonConvert.DeserializeObject<Level>(JsonConvert.SerializeObject(EditorLevelManager.CaptureLevel([brush]),JsonHelper.GetSettings()),JsonHelper.GetSettings())!;
+    var loaded=(Brush)EditorLevelManager.CreatePlacement(level.Placeables.Single());
+    Check(loaded.Movable && loaded.SimulatePhysics && loaded.GetComponent<Rigidbody>()!.Mass==3);
+    var copy=(Brush)Prefab.InstantiateAll(new PrefabData {Placeables=level.Placeables},Game.Instance.World).Single();
+    Check(copy.SimulatePhysics && copy.GetComponent<Rigidbody>()!.AngularDamping==2 && copy.GetComponent<Rigidbody>()!.Constraints==RigidbodyConstraints.FreezeRotation);
+    var duplicate=(Brush)SceneObjects.Duplicate(brush);
+    Check(duplicate.SimulatePhysics && duplicate.GetComponent<Rigidbody>()!.Mass==3);
+    var parts=SceneObjects.Slice(brush,Vector3.Zero,Vector3.UnitX);
+    Check(parts.All(p=>p.Movable && p.SimulatePhysics && p.GetComponent<Rigidbody>()!.Mass==3));
+    UndoRedo.Undo();Check(InspectorState.Capture(brush)==after);
+    var legacy=Newtonsoft.Json.Linq.JObject.FromObject(level.Placeables.Single(),JsonSerializer.Create(JsonHelper.GetSettings()));
+    ((Newtonsoft.Json.Linq.JObject)legacy["ConvexBrush"]!).Remove("Movable");
+    ((Newtonsoft.Json.Linq.JObject)legacy["ConvexBrush"]!).Remove("SimulatePhysics");
+    var old=(Brush)EditorLevelManager.CreatePlacement(legacy.ToObject<Placeable>(JsonSerializer.Create(JsonHelper.GetSettings()))!);
+    Check(old.IsStatic && !old.Movable && !old.SimulatePhysics && old.GetComponent<Rigidbody>()==null);
+});
+RunScene("Brush Inspector state, duplicate and folder visibility survive undo and redo", () =>
+{
+    var brush = (Brush)SceneObjects.Create(PlaceableType.Brush);
+    var reference = EditorObjectReference.Get(brush);
+    var folder = SceneFolders.Create("Brushes");
+    SceneFolders.MoveSelected(folder);
+    var before = InspectorState.Capture(brush);
+    RecordInspector(brush, "Material", () => brush.SetData(brush.CaptureData() with
+    {
+        Color = new(.3f, .5f, .7f, 1), Lit = false, BackfaceCulling = false,
+        TextureScale = new(2, 4), SurfaceMode = ProjectShockGL.Rendering.SurfaceMode.Cutout, AlphaCutoff = .2f
+    }));
+    var after = InspectorState.Capture(brush);
+    UndoRedo.Undo(); Check(InspectorState.Capture(brush) == before);
+    UndoRedo.Redo(); Check(InspectorState.Capture(brush) == after);
+    Check(Editor.CanDuplicateSelection);
+    var copy = (Brush)SceneObjects.Duplicate(brush);
+    Check(copy.Guid != brush.Guid && copy.CaptureData().Faces[0].Id == brush.CaptureData().Faces[0].Id);
+    Check(SceneFolders.Capture().Single().ObjectIds.Contains(copy.Guid));
+    UndoRedo.Undo(); UndoRedo.Redo();
+    SceneFolders.Select(folder); Check(Selection.Objects.Length == 2);
+    SceneFolders.SetVisible(folder, false); Check(Selection.Objects.All(obj => !obj.IsEditorVisible));
+    UndoRedo.Undo(); Check(Selection.Objects.All(obj => obj.IsEditorVisible));
+    Selection.Object = brush;
+    SceneObjects.Delete(brush); UndoRedo.Undo();
+    Check(InspectorState.Capture(reference.Current) == after);
+});
+
+RunScene("SceneView picks Brush bounds, cycles overlapping brushes and respects folder visibility", () =>
+{
+    var camera = ProjectShockGL.Rendering.Camera.Active;
+    var transform = TransformState.Capture(camera.Transform);
+    var aspect = camera.AspectRatio;
+    var orthographic = camera.Orthographic;
+    try
+    {
+        camera.Transform.Position = Vector3.Zero;
+        camera.Transform.Rotation = Quaternion.Identity;
+        camera.AspectRatio = 800f / 600f;
+        camera.Orthographic = false;
+        var near = SceneObjects.Create(PlaceableType.Brush, position: new Vector3(0, 0, -3));
+        var far = SceneObjects.Create(PlaceableType.Brush, position: new Vector3(0, 0, -6));
+        var folder = SceneFolders.Create("Far brush");
+        SceneFolders.MoveSelected(folder);
+        Selection.Object = null;
+        ObjectPicker.PickAt(new(400, 300), new(800, 600)); Check(Selection.Object == near);
+        ObjectPicker.PickAt(new(402, 300), new(800, 600)); Check(Selection.Object == far);
+        ObjectPicker.PickAt(new(400, 300), new(800, 600)); Check(Selection.Object == near);
+        SceneFolders.SetVisible(folder, false);
+        ObjectPicker.PickAt(new(400, 300), new(800, 600)); Check(Selection.Object == near);
+        ObjectPicker.PickAt(new(400, 300), new(800, 600), true); Check(Selection.Objects.Length == 0);
+    }
+    finally
+    {
+        transform.Apply(camera.Transform);
+        camera.AspectRatio = aspect;
+        camera.Orthographic = orthographic;
+    }
+});
+
+RunScene("Brush face editing validates convexity, preserves IDs and settings and survives restored-object history", () =>
+{
+    var brush = (Brush)SceneObjects.Create(PlaceableType.Brush);
+    var reference = EditorObjectReference.Get(brush);
+    brush.Transform.Scale = new(-2, 3, .5f);
+    brush.Transform.Rotation = Quaternion.CreateFromYawPitchRoll(.4f, .2f, .1f);
+    var before = brush.CaptureData();
+    var face = before.Faces[0];
+    BrushShapeEditor.SetMode(BrushShapeMode.Faces);
+    BrushShapeEditor.Select(brush, face.Id);
+    var screen = new Vector2(1280, 768);
+    var eye = new Vector3(5, 4, 6);
+    var forward = Vector3.Normalize(-eye);
+    var vp = Matrix4x4.CreateLookAt(eye, Vector3.Zero, Vector3.UnitY) * Matrix4x4.CreatePerspectiveFieldOfView(MathF.PI / 3, screen.X / screen.Y, .1f, 100);
+    var pivot = face.VertexIds.Aggregate(Vector3.Zero, (sum, id) => sum + brush.Transform.TransformPoint(before.Vertices.Single(vertex => vertex.Id == id).Position)) / face.VertexIds.Length;
+    GizmoMath.Project(pivot, vp, screen, out var mouse);
+    var worldDelta = Vector3.TransformNormal(new Vector3(.25f, 0, 0), brush.Transform.GetModelMatrix());
+    Check(BrushShapeEditor.BeginDrag(brush, Vector3.Normalize(worldDelta), mouse, forward, vp, screen));
+    Check(BrushShapeEditor.ApplyDelta(worldDelta));
+    var after = brush.CaptureData();
+    Check(after.Vertices.Where(vertex => face.VertexIds.Contains(vertex.Id)).All(vertex => Math.Abs(vertex.Position.X - .75f) < .0001f));
+    Check(JsonConvert.SerializeObject(after.Faces) == JsonConvert.SerializeObject(before.Faces));
+    Check(brush.Collider is ConvexCollider && brush.GetLocalBounds().max.X > .74f);
+    Check(!BrushShapeEditor.ApplyDelta(worldDelta * -4) && BrushShapeEditor.Error != null);
+    Check(brush.CaptureData().Vertices.SequenceEqual(after.Vertices));
+    BrushShapeEditor.Commit();
+    UndoRedo.Undo(); Check(brush.CaptureData().Vertices.SequenceEqual(before.Vertices));
+    UndoRedo.Redo(); Check(brush.CaptureData().Vertices.SequenceEqual(after.Vertices));
+    SceneObjects.Delete(brush); UndoRedo.Undo(); UndoRedo.Undo();
+    Check(((Brush)reference.Current).CaptureData().Vertices.SequenceEqual(before.Vertices));
+    UndoRedo.Redo(); Check(((Brush)reference.Current).CaptureData().Vertices.SequenceEqual(after.Vertices));
+    BrushShapeEditor.SetMode(BrushShapeMode.Object);
+});
+
+RunScene("Brush face Local axes average world-space area normals and use the last selected opposite face", () =>
+{
+    var brush=(Brush)SceneObjects.Create(PlaceableType.Brush);
+    brush.SetData(BrushData.CreateBox(new Vector3(2,4,6)));
+    brush.Transform.Scale=new(2,3,-.5f);
+    brush.Transform.Rotation=Quaternion.CreateFromYawPitchRoll(.3f,.4f,.5f);
+    var data=brush.CaptureData();
+    var oldLocal=ObjectManipulator.Local;
+    try
+    {
+        BrushShapeEditor.SetMode(BrushShapeMode.Faces);
+        ObjectManipulator.Local=true;
+        BrushShapeEditor.Select(brush,data.Faces[0].Id);
+        var axes=BrushShapeEditor.GetAxes(brush);
+        var x=Vector3.Transform(Vector3.UnitX,brush.Transform.Rotation);
+        var y=Vector3.Transform(Vector3.UnitY,brush.Transform.Rotation);
+        var z=Vector3.Transform(-Vector3.UnitZ,brush.Transform.Rotation);
+        Check(Vector3.Distance(axes[2],x)<.00001f);
+        BrushShapeEditor.Select(brush,data.Faces[2].Id,true);
+        axes=BrushShapeEditor.GetAxes(brush);
+        Check(Vector3.Distance(axes[2],Vector3.Normalize(x*36+y*12))<.00001f);
+        Check(Math.Abs(Vector3.Dot(axes[0],axes[2]))<.00001f && Math.Abs(Vector3.Dot(axes[1],axes[2]))<.00001f);
+        Check(Vector3.Dot(Vector3.Cross(axes[0],axes[1]),axes[2])>.9999f);
+        BrushShapeEditor.Select(brush,data.Faces[4].Id);
+        Check(Vector3.Distance(BrushShapeEditor.GetAxes(brush)[2],z)<.00001f);
+        BrushShapeEditor.Select(brush,data.Faces[0].Id);
+        BrushShapeEditor.Select(brush,data.Faces[1].Id,true);
+        Check(Vector3.Distance(BrushShapeEditor.GetAxes(brush)[2],-x)<.00001f);
+        BrushShapeEditor.Select(brush,data.Faces[1].Id,true);
+        Check(Vector3.Distance(BrushShapeEditor.GetAxes(brush)[2],x)<.00001f);
+        ObjectManipulator.Local=false;
+        Check(BrushShapeEditor.GetAxes(brush).SequenceEqual(new[]{Vector3.UnitX,Vector3.UnitY,Vector3.UnitZ}));
+    }
+    finally { ObjectManipulator.Local=oldLocal;BrushShapeEditor.SetMode(BrushShapeMode.Object); }
+});
+
+RunScene("Moving a Brush face rebuilds nonplanar neighbours and preserves materials, undo and cancellation", () =>
+{
+    var brush=(Brush)SceneObjects.Create(PlaceableType.Brush);
+    var box=BrushData.CreateBox();
+    var hull=BrushHull.Rebuild(box,box.Vertices.Select((v,i)=>i==6?v with {Position=v.Position+new Vector3(.3f,.2f,.1f)}:v).ToArray());
+    hull=hull with { Faces=hull.Faces.Select((f,i)=>f with {Settings=new BrushFaceData
+    {TextureScale=new Vector2(i+1),TextureOffset=new Vector2(i*.1f),AlphaCutoff=.25f}}).ToArray() };
+    var delta=new Vector3(.15f,.08f,-.1f);
+    BrushPolygonData? selected=null;
+    foreach(var face in hull.Faces)
+    {
+        var candidate=hull with {Vertices=hull.Vertices.Select(v=>face.VertexIds.Contains(v.Id)?v with {Position=v.Position+delta}:v).ToArray()};
+        try { candidate.Validate(); }
+        catch(InvalidDataException) { selected=face;break; }
+    }
+    Check(selected!=null);
+    brush.SetData(hull);
+    var before=JsonConvert.SerializeObject(brush.CaptureData());
+    BrushShapeEditor.SetMode(BrushShapeMode.Faces);
+    BrushShapeEditor.Select(brush,selected!.Id);
+    var screen=new Vector2(1280,768);var eye=new Vector3(5,4,6);var forward=Vector3.Normalize(-eye);
+    var vp=Matrix4x4.CreateLookAt(eye,Vector3.Zero,Vector3.UnitY)*Matrix4x4.CreatePerspectiveFieldOfView(MathF.PI/3,screen.X/screen.Y,.1f,100);
+    var pivot=selected.VertexIds.Aggregate(Vector3.Zero,(sum,id)=>sum+hull.Vertices.Single(v=>v.Id==id).Position)/selected.VertexIds.Length;
+    GizmoMath.Project(pivot,vp,screen,out var mouse);
+    Check(BrushShapeEditor.BeginDrag(brush,Vector3.Normalize(delta),mouse,forward,vp,screen));
+    Check(BrushShapeEditor.ApplyDelta(delta));
+    var after=JsonConvert.SerializeObject(brush.CaptureData());
+    Check(before!=after);
+    Check(brush.CaptureData().Faces.All(f=>hull.Faces.Any(old=>old.Settings==f.Settings)));
+    brush.CaptureData().Validate();
+    BrushShapeEditor.Cancel();Check(JsonConvert.SerializeObject(brush.CaptureData())==before);
+    Check(BrushShapeEditor.BeginDrag(brush,Vector3.Normalize(delta),mouse,forward,vp,screen));
+    Check(BrushShapeEditor.ApplyDelta(delta));BrushShapeEditor.Commit();
+    UndoRedo.Undo();Check(JsonConvert.SerializeObject(brush.CaptureData())==before);
+    UndoRedo.Redo();Check(JsonConvert.SerializeObject(brush.CaptureData())==after);
+    var reference=EditorObjectReference.Get(brush);
+    SceneObjects.Delete(brush);UndoRedo.Undo();UndoRedo.Undo();
+    Check(JsonConvert.SerializeObject(((Brush)reference.Current).CaptureData())==before);
+    BrushShapeEditor.SetMode(BrushShapeMode.Object);
+});
+RunScene("Brush vertex editing rebuilds corners, supports multiple points, cancels and records only real changes", () =>
+{
+    var brush = (Brush)SceneObjects.Create(PlaceableType.Brush);
+    var before = brush.CaptureData();
+    var screen = new Vector2(1280, 768);
+    var eye = new Vector3(5, 4, 6);
+    var forward = Vector3.Normalize(-eye);
+    var vp = Matrix4x4.CreateLookAt(eye, Vector3.Zero, Vector3.UnitY) * Matrix4x4.CreatePerspectiveFieldOfView(MathF.PI / 3, screen.X / screen.Y, .1f, 100);
+    BrushShapeEditor.SetMode(BrushShapeMode.Vertices);
+    BrushShapeEditor.Select(brush, before.Vertices[2].Id);
+    GizmoMath.Project(before.Vertices[2].Position, vp, screen, out var mouse);
+    UndoRedo.Clear();
+    Check(BrushShapeEditor.BeginDrag(brush, Vector3.UnitY, mouse, forward, vp, screen));
+    Check(BrushShapeEditor.ApplyDelta(Vector3.UnitY * .25f));
+    Check(brush.CaptureData().Faces.Length > before.Faces.Length);
+    var rebuilt = JsonConvert.SerializeObject(brush.CaptureData());
+    Check(BrushShapeEditor.ApplyDelta(Vector3.Zero));
+    Check(JsonConvert.SerializeObject(brush.CaptureData()) == JsonConvert.SerializeObject(before));
+    Check(BrushShapeEditor.ApplyDelta(Vector3.UnitY * .25f));
+    BrushShapeEditor.Commit(); Check(UndoRedo.CanUndo);
+    UndoRedo.Undo(); Check(brush.CaptureData().Vertices.SequenceEqual(before.Vertices));
+    UndoRedo.Redo(); Check(JsonConvert.SerializeObject(brush.CaptureData()) == rebuilt);
+    UndoRedo.Undo(); UndoRedo.Clear();
+    BrushShapeEditor.Select(brush, before.Vertices[3].Id, true);
+    GizmoMath.Project(new Vector3(0, .5f, -.5f), vp, screen, out mouse);
+    Check(BrushShapeEditor.BeginDrag(brush, Vector3.UnitY, mouse, forward, vp, screen));
+    Check(BrushShapeEditor.ApplyDelta(Vector3.UnitY * .25f));
+    Check(brush.CaptureData().Vertices[2].Position.Y == .75f && brush.CaptureData().Vertices[3].Position.Y == .75f);
+    BrushShapeEditor.Cancel();
+    Check(brush.CaptureData().Vertices.SequenceEqual(before.Vertices) && !UndoRedo.CanUndo);
+    Check(BrushShapeEditor.BeginDrag(brush, Vector3.UnitY, mouse, forward, vp, screen));
+    GizmoMath.Project(new Vector3(0, .78f, -.5f), vp, screen, out var end);
+    var step = SceneGrid.Step;
+    try { SceneGrid.Step = .1f; BrushShapeEditor.ApplyDrag(end, vp, screen, true); }
+    finally { SceneGrid.Step = step; }
+    BrushShapeEditor.Commit();
+    Check(Math.Abs(brush.CaptureData().Vertices[2].Position.Y - .8f) < .001f);
+    UndoRedo.Undo(); Check(brush.CaptureData().Vertices.SequenceEqual(before.Vertices));
+    BrushShapeEditor.SetMode(BrushShapeMode.Object);
+});
+
+RunScene("Rebuilt Brush topology and face settings survive level data and prefab copies", () =>
+{
+    var source = (Brush)SceneObjects.Create(PlaceableType.Brush);
+    var data = source.CaptureData();
+    data = data with { Faces = data.Faces.Select((face, i) => face with { Settings = new BrushFaceData
+    { TextureOffset = new Vector2(i*.1f), TextureScale = new Vector2(i+1), AlphaCutoff = .25f } }).ToArray() };
+    var points = data.Vertices.Select((vertex,i) => i == 6 ? vertex with { Position = vertex.Position + new Vector3(.3f,.2f,.1f) } : vertex).ToArray();
+    source.SetData(BrushHull.Rebuild(data,points));
+    var expected = JsonConvert.SerializeObject(source.CaptureData());
+    var level = JsonConvert.DeserializeObject<Level>(JsonConvert.SerializeObject(EditorLevelManager.CaptureLevel([source]), JsonHelper.GetSettings()), JsonHelper.GetSettings())!;
+    level.Validate();
+    var restored = (Brush)EditorLevelManager.CreatePlacement(level.Placeables.Single());
+    Check(JsonConvert.SerializeObject(restored.CaptureData()) == expected);
+    var prefab = JsonConvert.DeserializeObject<PrefabData>(JsonConvert.SerializeObject(new PrefabData { Placeables = level.Placeables }, JsonHelper.GetSettings()), JsonHelper.GetSettings())!;
+    var copy = (Brush)Prefab.InstantiateAll(prefab, Game.Instance.World).Single();
+    Check(JsonConvert.SerializeObject(copy.CaptureData()) == expected && copy.Guid != source.Guid);
+    Check(ProjectShockGL.Rendering.BrushMesh.Build(copy.CaptureData(), new Vector3(-2,3,.5f)).Length > 6);
+});
+RunScene("Brush Texture rays pick polygons and Fit preserves settings with mirrored nonuniform scale", () =>
+{
+    var brush = (Brush)SceneObjects.Create(PlaceableType.Brush);
+    var original = brush.CaptureData();
+    brush.SetData(BrushHull.Rebuild(original, original.Vertices.Select((v,i) => i == 6
+        ? v with { Position = v.Position + new Vector3(.3f,.2f,.1f) } : v).ToArray()));
+    brush.Transform.Position = new(2, 1, -3);
+    brush.Transform.Rotation = Quaternion.CreateFromYawPitchRoll(.3f,.2f,.4f);
+    brush.Transform.Scale = new(-2,3,.5f);
+    var data = brush.CaptureData();
+    var face = data.Faces.First(f => f.VertexIds.Length == 3);
+    var points = face.VertexIds.Select(id => brush.Transform.TransformPoint(data.Vertices.Single(v => v.Id == id).Position)).ToArray();
+    var center = points.Aggregate(Vector3.Zero,(sum,p)=>sum+p)/points.Length;
+    var normal = Vector3.Normalize(Vector3.Cross(points[1]-points[0],points[2]-points[0]));
+    if(Vector3.Dot(normal, center-brush.Transform.Position)<0) normal=-normal;
+    Check(BrushTextureWindow.RayFace(brush,center+normal*3,-normal,5,out var distance,out var picked));
+    Check(picked == face.Id && Math.Abs(distance-3)<.001f);
+    Check(!BrushTextureWindow.RayFace(brush,center+normal*3,-normal,2,out _,out _));
+    var settings = new BrushFaceData { Texture = "WhitePixel", TextureOffset = new(.2f,.3f), TextureScale = new(2,3),
+        SurfaceMode = ProjectShockGL.Rendering.SurfaceMode.Cutout, AlphaCutoff = .25f };
+    var before = InspectorState.Capture(brush);
+    BrushTextureWindow.Apply(brush, face.Id, settings,"Settings");
+    var after = InspectorState.Capture(brush);
+    var fit = BrushTextureWindow.Fit(brush,face.Id);
+    Check(fit.Texture == settings.Texture && fit.SurfaceMode == settings.SurfaceMode && fit.AlphaCutoff == .25f);
+    BrushTextureWindow.Apply(brush,face.Id,fit,"Fit");
+    var mesh = ProjectShockGL.Rendering.BrushMesh.Build(brush.CaptureData(),brush.Transform.Scale).Single(f=>f.FaceId==face.Id);
+    var uv = Enumerable.Range(0,mesh.Vertices.Length/8).Select(i=>new Vector2(mesh.Vertices[i*8+6],mesh.Vertices[i*8+7])).ToArray();
+    Check(Math.Abs(uv.Max(p=>p.X)-1)<.0001f && Math.Abs(uv.Max(p=>p.Y)-1)<.0001f && uv.Min(p=>p.X)==0 && uv.Min(p=>p.Y)==0);
+    UndoRedo.Undo(); Check(InspectorState.Capture(brush)==after);
+    UndoRedo.Undo(); Check(InspectorState.Capture(brush)==before);
+    UndoRedo.Redo(); UndoRedo.Redo();
+    var reference = EditorObjectReference.Get(brush);
+    SceneObjects.Delete(brush); UndoRedo.Undo(); UndoRedo.Undo();
+    Check(InspectorState.Capture(reference.Current)==after);
+    UndoRedo.Redo();
+    var restored = (Brush)reference.Current;
+    BrushTextureWindow.Apply(restored,face.Id,null,"Reset");
+    Check(restored.CaptureData().Faces.Single(f=>f.Id==face.Id).Settings == new BrushFaceData());
+});
+RunScene("Brush Slice is one reversible action retaining identity, folders, collider settings and old history", () =>
+{
+    var world=Game.Instance.World;
+    var brush=(Brush)SceneObjects.Create(PlaceableType.Brush);
+    var reference=EditorObjectReference.Get(brush);
+    brush.Name="Hull"; brush.Transform.Position=new(1,2,3);brush.Transform.Scale=new(-2,3,.5f);
+    brush.Transform.Rotation=Quaternion.CreateFromYawPitchRoll(.2f,.3f,.4f);
+    brush.Collider!.Friction=1.2f;brush.Collider.SurfaceType="Metal";brush.Layer=2;brush.CollidesWith=7;
+    brush.EditorGroups.Add("Architecture");
+    var folder=SceneFolders.Create("Sliced brushes");SceneFolders.MoveSelected(folder);
+    RecordInspector(brush,"Name",()=>brush.Name="RenamedHull");
+    var before=InspectorState.Capture(brush);
+    var parts=SceneObjects.Slice(brush,Vector3.Zero,new Vector3(1,1,0));
+    Check(parts.Length==2 && parts[0]==brush && brush.Name=="RenamedHull");
+    Check(parts[1].Name!=brush.Name && parts[1].Guid!=brush.Guid);
+    var otherReference=EditorObjectReference.Get(parts[1]);
+    Check(parts.All(p=>p.Collider is ConvexCollider && p.Collider.Friction==1.2f && p.Collider.SurfaceType=="Metal" && p.Layer==2 && p.CollidesWith==7));
+    Check(parts.All(p=>p.Transform.Position==brush.Transform.Position && p.Transform.Rotation==brush.Transform.Rotation && p.Transform.Scale==brush.Transform.Scale));
+    Check(SceneFolders.Capture().Single().ObjectIds.Length==2);
+    var after=parts.Select(InspectorState.Capture).ToArray();
+    UndoRedo.Undo();Check(world.GetAllObjects(true).Length==1 && InspectorState.Capture(brush)==before && Selection.Object==brush);
+    UndoRedo.Undo();Check(brush.Name=="Hull");UndoRedo.Redo();UndoRedo.Redo();
+    Check(InspectorState.Capture(reference.Current)==after[0] && InspectorState.Capture(otherReference.Current)==after[1]);
+    SceneObjects.Delete(reference.Current);UndoRedo.Undo();UndoRedo.Undo();
+    Check(reference.Current is Brush && InspectorState.Capture(reference.Current)==before && otherReference.Current.IsDestroyed);
+    UndoRedo.Redo();Check(Selection.Objects.Length==2 && !otherReference.Current.IsDestroyed);
+    var level=EditorLevelManager.CaptureCurrentLevel();level.Validate();
+    Check(level.Placeables.Length==2 && level.Folders.Single().ObjectIds.Length==2);
+});
+RunScene("Orthographic Slice line defines a plane along Top Front and Side depth with signed scale", () =>
+{
+    var brush=(Brush)SceneObjects.Create(PlaceableType.Brush);
+    brush.Transform.Position=new(2,1,-1);
+    brush.Transform.Scale=new(-2,3,.5f);
+    brush.Transform.Rotation=Quaternion.CreateFromYawPitchRoll(.3f,.4f,.1f);
+    var centre=brush.Transform.Position;
+    var screen=new Vector2(1280,768);
+    foreach(var axis in new[]{Vector3.UnitY,Vector3.UnitZ,Vector3.UnitX})
+    {
+        var forward=-axis;
+        var up=axis==Vector3.UnitY ? -Vector3.UnitZ : Vector3.UnitY;
+        var right=Vector3.Normalize(Vector3.Cross(forward,up));
+        var vp=Matrix4x4.CreateLookAt(centre+axis*10,centre,up)*Matrix4x4.CreateOrthographic(10,6,.1f,100);
+        var a=centre-right*2-up;
+        var b=centre+right*2+up;
+        GizmoMath.Project(a,vp,screen,out var start);GizmoMath.Project(b,vp,screen,out var end);
+        var plane=BrushSliceWindow.PlaneFromLine(brush,start,end,screen,vp,forward,false);
+        Check(Matrix4x4.Invert(brush.Transform.GetModelMatrix(),out var inverse));
+        var localA=Vector3.Transform(a,inverse);var localB=Vector3.Transform(b,inverse);
+        var localDepth=Vector3.TransformNormal(forward,inverse);
+        Check(Math.Abs(Vector3.Dot(localA-plane.Point,plane.Normal))<.0001f);
+        Check(Math.Abs(Vector3.Dot(localB-plane.Point,plane.Normal))<.0001f);
+        Check(Math.Abs(Vector3.Dot(localDepth,plane.Normal))<.0001f);
+        var halves=BrushSlice.Split(brush.CaptureData(),plane.Point,plane.Normal);
+        halves.Negative.Validate();halves.Positive.Validate();
+    }
+});
+RunScene("Invalid Slice leaves the scene, selection and undo history intact", () =>
+{
+    var brush=(Brush)SceneObjects.Create(PlaceableType.Brush);
+    var before=InspectorState.Capture(brush);UndoRedo.Clear();
+    Throws(()=>SceneObjects.Slice(brush,Vector3.UnitX,Vector3.UnitX));
+    Check(!UndoRedo.CanUndo && Selection.Object==brush && InspectorState.Capture(brush)==before);
+    Check(Game.Instance.World.GetAllObjects(true).Length==1);
+});
+RunScene("Brush gizmo move, rotation and scale support undo and cancellation", () =>
+{
+    var brush = (Brush)SceneObjects.Create(PlaceableType.Brush);
+    UndoRedo.Clear();
+    var screen = new Vector2(1280, 768);
+    var eye = new Vector3(5, 4, 6);
+    var vp = Matrix4x4.CreateLookAt(eye, Vector3.Zero, Vector3.UnitY) * Matrix4x4.CreatePerspectiveFieldOfView(MathF.PI / 3, screen.X / screen.Y, .1f, 100);
+    var forward = Vector3.Normalize(-eye);
+    ObjectManipulator.Local = false;
+    ObjectManipulator.Mode = ManipulationMode.Move;
+    GizmoMath.Project(Vector3.UnitX, vp, screen, out var start);
+    GizmoMath.Project(Vector3.UnitX * 2, vp, screen, out var end);
+    ObjectManipulator.BeginDrag(brush, 0, start, 2, forward, vp, screen);
+    ObjectManipulator.ApplyDrag(end, vp, screen, false); ObjectManipulator.Commit();
+    Check(Vector3.Distance(brush.Transform.Position, Vector3.UnitX) < .001f);
+    UndoRedo.Undo(); Check(brush.Transform.Position == Vector3.Zero);
+    ObjectManipulator.Mode = ManipulationMode.Rotate;
+    GizmoMath.Project(Vector3.UnitY, vp, screen, out end);
+    ObjectManipulator.BeginDrag(brush, 2, start, 1, forward, vp, screen);
+    ObjectManipulator.ApplyDrag(end, vp, screen, false); ObjectManipulator.Commit();
+    Check(brush.Transform.Rotation != Quaternion.Identity);
+    UndoRedo.Undo(); Check(brush.Transform.Rotation == Quaternion.Identity);
+    ObjectManipulator.Mode = ManipulationMode.Scale;
+    ObjectManipulator.BeginDrag(brush, 3, Vector2.Zero, 2, forward, vp, screen);
+    ObjectManipulator.ApplyDrag(new Vector2(100, 0), vp, screen, false);
+    Check(brush.Transform.Scale.X > 2);
+    ObjectManipulator.Cancel(); Check(brush.Transform.Scale == Vector3.One);
+    ObjectManipulator.Mode = ManipulationMode.Move;
+});
+
 RunScene("Creation of entity, geometry and BrushBox is undoable, repeatable and preserves selection", () =>
 {
     var world = Game.Instance.World;
     var previous = Entity.Create("Check")!;
     previous.Name = "previous";
     Selection.Object = previous;
-    foreach (var (type,path) in new[] { (PlaceableType.Entity,"Check"), (PlaceableType.Geometry,"Box"), (PlaceableType.BrushBox,"") })
+    foreach (var (type,path) in new[] { (PlaceableType.Entity,"Check"), (PlaceableType.Geometry,"Box"), (PlaceableType.BrushBox,""), (PlaceableType.Brush,"") })
     {
         var created = SceneObjects.Create(type,path);
         var reference = EditorObjectReference.Get(created);
@@ -6188,6 +7040,108 @@ RunScene("Batch deletion remains undoable after callback errors and failed resto
     UndoRedo.Undo(); Check(!throwingRef.Current.IsDestroyed && Selection.Objects.Length == 2);
 });
 
+RunScene("NoDraw face settings persist for Brush and BrushBox through levels, prefabs, conversion and undo", () =>
+{
+    var box=(BrushBox)SceneObjects.Create(PlaceableType.BrushBox);
+    var before=InspectorState.Capture(box);
+    BrushTextureWindow.Apply(box,BrushFace.PositiveZ,new BrushFaceData {NoDraw=true},"NoDraw");
+    Check(box.Faces[BrushFace.PositiveZ].NoDraw);
+    UndoRedo.Undo();Check(InspectorState.Capture(box)==before);
+    UndoRedo.Redo();Check(box.Faces[BrushFace.PositiveZ].NoDraw);
+    var brush=SceneObjects.ConvertToBrush(box);
+    var face=brush.CaptureData().Faces[4];Check(face.Settings.NoDraw);
+    var snapshot=InspectorState.Capture(brush);
+    BrushTextureWindow.Apply(brush,face.Id,face.Settings with {NoDraw=false},"NoDraw");
+    UndoRedo.Undo();Check(InspectorState.Capture(brush)==snapshot);
+    foreach(var obj in new GameObject[]{brush,SceneObjects.Create(PlaceableType.BrushBox)})
+    {
+        if(obj is BrushBox b) BrushTextureWindow.Apply(b,BrushFace.PositiveZ,new BrushFaceData {NoDraw=true},"NoDraw");
+        var level=JsonConvert.DeserializeObject<Level>(JsonConvert.SerializeObject(EditorLevelManager.CaptureLevel([obj]),JsonHelper.GetSettings()),JsonHelper.GetSettings())!;
+        level.Validate();
+        var loaded=EditorLevelManager.CreatePlacement(level.Placeables.Single());
+        var copy=Prefab.InstantiateAll(new PrefabData {Placeables=level.Placeables},Game.Instance.World).Single();
+        foreach(var restored in new[]{loaded,copy})
+            Check(restored is Brush convexCopy ? convexCopy.CaptureData().Faces.Any(f=>f.Settings.NoDraw) : ((BrushBox)restored).Faces[BrushFace.PositiveZ].NoDraw);
+    }
+    var legacy=JsonConvert.DeserializeObject<BrushFaceData>("{}")!;Check(!legacy.NoDraw);
+});
+RunScene("Brush Object Resize preserves opposite planes in Local and World with shape-only changes and history", () =>
+{
+    var brush=(Brush)SceneObjects.Create(PlaceableType.Brush);
+    var box=brush.CaptureData();brush.SetData(BrushHull.Rebuild(box,box.Vertices.Select((v,i)=>i==6?v with {Position=v.Position+new Vector3(.3f,.2f,.1f)}:v).ToArray()));
+    brush.Transform.Position=new(1,2,-1);brush.Transform.Scale=new(-2,3,.5f);brush.Transform.Rotation=Quaternion.CreateFromYawPitchRoll(.3f,.4f,.2f);
+    var target=EditorSelectionTarget.ForObject(brush);
+    var pose=TransformState.Capture(brush.Transform);var before=JsonConvert.SerializeObject(brush.CaptureData());
+    var screen=new Vector2(1280,768);var eye=new Vector3(8,7,9);var forward=Vector3.Normalize(-eye);
+    var vp=Matrix4x4.CreateLookAt(eye,Vector3.Zero,Vector3.UnitY)*Matrix4x4.CreatePerspectiveFieldOfView(MathF.PI/3,screen.X/screen.Y,.1f,100);
+    foreach(var local in new[]{true,false}) foreach(var face in Enumerable.Range(0,6))
+    {
+        ObjectManipulator.Local=local;
+        var axis=Vector3.Transform(face/2==0?Vector3.UnitX:face/2==1?Vector3.UnitY:Vector3.UnitZ,local?brush.Transform.Rotation:Quaternion.Identity)*(face%2==0?-1:1);
+        var data=brush.CaptureData();var world=data.Vertices.Select(v=>brush.Transform.TransformPoint(v.Position)).ToArray();
+        var min=world.Min(p=>Vector3.Dot(p,axis));var max=world.Max(p=>Vector3.Dot(p,axis));
+        var handle=world.Aggregate(Vector3.Zero,(sum,p)=>sum+p)/world.Length;
+        handle+=axis*(max-Vector3.Dot(handle,axis));
+        GizmoMath.Project(handle,vp,screen,out var mouse);
+        Check(ObjectResizer.BeginDrag(target,face,mouse,forward,vp,screen));
+        ObjectResizer.ApplyDistance(.43f);
+        var changed=brush.CaptureData();changed.Validate();
+        var moved=changed.Vertices.Select(v=>brush.Transform.TransformPoint(v.Position)).ToArray();
+        Check(Math.Abs(moved.Min(p=>Vector3.Dot(p,axis))-min)<.0001f && Math.Abs(moved.Max(p=>Vector3.Dot(p,axis))-(max+.43f))<.0001f);
+        Check(TransformState.Capture(brush.Transform)==pose);
+        ObjectResizer.Cancel();Check(JsonConvert.SerializeObject(brush.CaptureData())==before);
+    }
+    ObjectManipulator.Local=true;
+    var bounds=brush.GetLocalBounds();var point=brush.Transform.TransformPoint(new Vector3(bounds.max.X,(bounds.min.Y+bounds.max.Y)/2,(bounds.min.Z+bounds.max.Z)/2));
+    GizmoMath.Project(point,vp,screen,out var start);
+    Check(ObjectResizer.BeginDrag(target,1,start,forward,vp,screen));
+    var step=SceneGrid.Step;SceneGrid.Step=.25f;ObjectResizer.ApplyDistance(.43f,true);SceneGrid.Step=step;
+    var after=JsonConvert.SerializeObject(brush.CaptureData());ObjectResizer.Commit();
+    UndoRedo.Undo();Check(JsonConvert.SerializeObject(brush.CaptureData())==before);
+    UndoRedo.Redo();Check(JsonConvert.SerializeObject(brush.CaptureData())==after);
+    var reference=EditorObjectReference.Get(brush);SceneObjects.Delete(brush);UndoRedo.Undo();UndoRedo.Undo();
+    Check(JsonConvert.SerializeObject(((Brush)reference.Current).CaptureData())==before);
+    ObjectManipulator.Local=false;
+});
+RunScene("Geometry, Prop and Detail Resize update signed Scale and position, keep opposite bounds and support undo", () =>
+{
+    var geometry=SceneObjects.Create(PlaceableType.Geometry,"Box");
+    File.WriteAllText(Path.Combine(Content.Path,"Entities","ResizeProp.json"),JsonConvert.SerializeObject(new EntityData {Class=typeof(ProjectShockGL.Placeables.Prop).AssemblyQualifiedName!}));
+    var entity=SceneObjects.Create(PlaceableType.Entity,"ResizeProp");
+    var mesh=(ProjectShockGL.Rendering.Mesh)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(ProjectShockGL.Rendering.Mesh));
+    typeof(ProjectShockGL.Rendering.Mesh).GetProperty("BoundsMin")!.SetValue(mesh,new Vector3(1,-1,2));
+    typeof(ProjectShockGL.Rendering.Mesh).GetProperty("BoundsMax")!.SetValue(mesh,new Vector3(3,2,5));
+    entity.GetComponent<MeshComponent>()!.Mesh=mesh;
+    var world=Game.Instance.World;var detail=world.Details.Add(new DetailPlacement {AssetPath="Tests/Grass"});
+    var targets=new[]{EditorSelectionTarget.ForObject(geometry),EditorSelectionTarget.ForObject(entity),EditorSelectionTarget.ForDetail(world,detail.Id)};
+    var screen=new Vector2(1280,768);var eye=new Vector3(10,8,12);var forward=Vector3.Normalize(-eye);
+    var vp=Matrix4x4.CreateLookAt(eye,Vector3.Zero,Vector3.UnitY)*Matrix4x4.CreatePerspectiveFieldOfView(MathF.PI/3,screen.X/screen.Y,.1f,100);
+    foreach(var target in targets)
+    {
+        foreach(var local in new[]{true,false}) foreach(var face in Enumerable.Range(0,6))
+        {
+            var initial=new TransformState(new(1,1,0),Quaternion.CreateFromYawPitchRoll(.2f,.3f,.1f),new(-2,3,.5f));target.Apply(initial);
+            Selection.SetTarget(target);ObjectManipulator.Local=local;
+            var min=target.Object==entity?new Vector3(1,-1,2):target.GetLocalBounds().min;
+            var max=target.Object==entity?new Vector3(3,2,5):target.GetLocalBounds().max;
+            var rotation=local?initial.Rotation:Quaternion.Identity;
+            var basis=face/2==0?Vector3.UnitX:face/2==1?Vector3.UnitY:Vector3.UnitZ;
+            var axis=Vector3.Transform(basis,rotation)*(face%2==0?-1:1);
+            Vector3[] Points()=>Enumerable.Range(0,8).Select(i=>target.Transform.TransformPoint(new Vector3((i&1)==0?min.X:max.X,(i&2)==0?min.Y:max.Y,(i&4)==0?min.Z:max.Z))).ToArray();
+            var points=Points();var low=points.Min(p=>Vector3.Dot(p,axis));var high=points.Max(p=>Vector3.Dot(p,axis));
+            var handle=points.Aggregate(Vector3.Zero,(sum,p)=>sum+p)/8;handle+=axis*(high-Vector3.Dot(handle,axis));
+            GizmoMath.Project(handle,vp,screen,out var mouse);
+            Check(ObjectResizer.Supports(target) && ObjectResizer.BeginDrag(target,face,mouse,forward,vp,screen));
+            ObjectResizer.ApplyDistance(.2f);
+            Check(target.Transform.Scale!=initial.Scale && target.Transform.Rotation==initial.Rotation);
+            Check(Math.Abs(Points().Min(p=>Vector3.Dot(p,axis))-low)<.0002f && Math.Abs(Points().Max(p=>Vector3.Dot(p,axis))-high-.2f)<.0002f);
+            ObjectResizer.Cancel();Check(TransformState.Capture(target.Transform)==initial);
+            Check(ObjectResizer.BeginDrag(target,face,mouse,forward,vp,screen));ObjectResizer.ApplyDistance(.2f);ObjectResizer.Commit();
+            var changed=TransformState.Capture(target.Transform);UndoRedo.Undo();Check(TransformState.Capture(target.Transform)==initial);UndoRedo.Redo();Check(TransformState.Capture(target.Transform)==changed);
+        }
+    }
+    ObjectManipulator.Local=false;
+});
 RunScene("Brush resize keeps opposite faces fixed under rotation and signed nonuniform scale", () =>
 {
     var brush = (BrushBox)SceneObjects.Create(PlaceableType.BrushBox);
@@ -6313,6 +7267,106 @@ Run("UserSettings document preserves typed defaults, validates saves and isolate
     Check(!Directory.GetFiles(directory, "*.tmp").Any());
     document.New();
     Check(document.Options.Count == 0 && document.FilePath == null && !document.IsDirty);
+});
+
+RunScene("Angular damping persists through levels, prefabs and inspector undo", () =>
+{
+    var brush = (BrushBox)SceneObjects.Create(PlaceableType.BrushBox);
+    brush.Movable = true;
+    brush.SimulatePhysics = true;
+    var body = brush.GetComponent<Rigidbody>()!;
+    Check(body.AngularDamping == 0f);
+    var before = InspectorState.Capture(brush);
+    body.AngularDamping = 1.5f;
+    var after = InspectorState.Capture(brush);
+    InspectorState.Apply(brush, before);
+    Check(brush.GetComponent<Rigidbody>()!.AngularDamping == 0f);
+    InspectorState.Apply(brush, after);
+    Check(brush.GetComponent<Rigidbody>()!.AngularDamping == 1.5f);
+    var captured = EditorLevelManager.CaptureLevel(new[] { brush });
+    var json = Newtonsoft.Json.JsonConvert.SerializeObject(captured, ProjectShockGL.Tools.JsonHelper.GetSettings());
+    var level = Newtonsoft.Json.JsonConvert.DeserializeObject<Level>(json, ProjectShockGL.Tools.JsonHelper.GetSettings())!;
+    var placement = level.Placeables.Single();
+    Check(placement.RigidbodyAngularDamping == 1.5f);
+    Check(LevelManager.CreateObject(Game.Instance.World, placement).GetComponent<Rigidbody>()!.AngularDamping == 1.5f);
+    Check(Prefab.InstantiateAll(new PrefabData { Placeables = new[] { placement } }, Game.Instance.World)
+        .Single().GetComponent<Rigidbody>()!.AngularDamping == 1.5f);
+    var legacy = LevelManager.CreateObject(Game.Instance.World, new Placeable
+    {
+        Type = PlaceableType.BrushBox, Path = "BrushBox", Name = "LegacyDamping",
+        Brush = new BrushBoxData { Movable = true, SimulatePhysics = true }
+    });
+    Check(legacy.GetComponent<Rigidbody>()!.AngularDamping == 0f);
+    brush.GetComponent<Rigidbody>()!.AngularDamping = 0f;
+    var zero = EditorLevelManager.CaptureLevel(new[] { brush }).Placeables.Single();
+    Check(zero.RigidbodyAngularDamping == 0f);
+    Check(Prefab.InstantiateAll(new PrefabData { Placeables = new[] { zero } }, Game.Instance.World)
+        .Single().GetComponent<Rigidbody>()!.AngularDamping == 0f);
+});
+
+RunScene("Rigidbody constraints survive levels, prefabs, duplication and inspector undo", () =>
+{
+    var brush = (BrushBox)SceneObjects.Create(PlaceableType.BrushBox);
+    brush.Movable = true;
+    brush.SimulatePhysics = true;
+    var body = brush.GetComponent<Rigidbody>()!;
+    Check(body.Constraints == RigidbodyConstraints.None);
+    var before = InspectorState.Capture(brush);
+    var flags = RigidbodyConstraints.FreezePositionY | RigidbodyConstraints.FreezeRotationX | RigidbodyConstraints.FreezeRotationZ;
+    body.Constraints = flags;
+    var after = InspectorState.Capture(brush);
+    InspectorState.Apply(brush, before);
+    Check(brush.GetComponent<Rigidbody>()!.Constraints == RigidbodyConstraints.None);
+    InspectorState.Apply(brush, after);
+    Check(brush.GetComponent<Rigidbody>()!.Constraints == flags);
+    var captured = EditorLevelManager.CaptureLevel(new[] { brush });
+    var json = Newtonsoft.Json.JsonConvert.SerializeObject(captured, ProjectShockGL.Tools.JsonHelper.GetSettings());
+    var level = Newtonsoft.Json.JsonConvert.DeserializeObject<Level>(json, ProjectShockGL.Tools.JsonHelper.GetSettings())!;
+    var placement = level.Placeables.Single();
+    Check(placement.RigidbodyConstraints == flags);
+    Check(LevelManager.CreateObject(Game.Instance.World, placement).GetComponent<Rigidbody>()!.Constraints == flags);
+    var copies = Prefab.InstantiateAll(new PrefabData { Placeables = new[] { placement } }, Game.Instance.World);
+    Check(copies.Single().GetComponent<Rigidbody>()!.Constraints == flags);
+    var legacy = LevelManager.CreateObject(Game.Instance.World, new Placeable
+    {
+        Type = PlaceableType.BrushBox, Path = "BrushBox", Name = "LegacyConstraints",
+        Brush = new BrushBoxData { Movable = true, SimulatePhysics = true }
+    });
+    Check(legacy.GetComponent<Rigidbody>()!.Constraints == RigidbodyConstraints.None);
+    brush.GetComponent<Rigidbody>()!.Constraints = RigidbodyConstraints.None;
+    var cleared = EditorLevelManager.CaptureLevel(new[] { brush }).Placeables.Single();
+    Check(cleared.RigidbodyConstraints == RigidbodyConstraints.None);
+    Check(Prefab.InstantiateAll(new PrefabData { Placeables = new[] { cleared } }, Game.Instance.World)
+        .Single().GetComponent<Rigidbody>()!.Constraints == RigidbodyConstraints.None);
+});
+
+RunScene("Collider Friction persists through levels, prefabs and inspector undo", () =>
+{
+    var brush = (BrushBox)SceneObjects.Create(PlaceableType.BrushBox);
+    Check(brush.Collider!.Friction == Collider.DefaultFriction);
+    var before = InspectorState.Capture(brush);
+    brush.Collider.Friction = 1.25f;
+    var after = InspectorState.Capture(brush);
+    InspectorState.Apply(brush, before);
+    Check(brush.Collider.Friction == Collider.DefaultFriction);
+    InspectorState.Apply(brush, after);
+    Check(brush.Collider.Friction == 1.25f);
+    var level = EditorLevelManager.CaptureLevel(new[] { brush });
+    var json = Newtonsoft.Json.JsonConvert.SerializeObject(level, ProjectShockGL.Tools.JsonHelper.GetSettings());
+    var restored = Newtonsoft.Json.JsonConvert.DeserializeObject<Level>(json, ProjectShockGL.Tools.JsonHelper.GetSettings())!;
+    var placement = restored.Placeables.Single();
+    Check(placement.Friction == 1.25f);
+    Check(LevelManager.CreateObject(Game.Instance.World, placement).Collider!.Friction == 1.25f);
+    var copies = Prefab.InstantiateAll(new PrefabData { Placeables = new[] { placement } }, Game.Instance.World);
+    Check(copies.Single().Collider!.Friction == 1.25f);
+    var legacyPlacement = Newtonsoft.Json.JsonConvert.DeserializeObject<Placeable>(
+        "{\"Type\":2,\"Path\":\"BrushBox\",\"Name\":\"LegacyFriction\"}")!;
+    Check(legacyPlacement.Friction == null);
+    Check(LevelManager.CreateObject(Game.Instance.World, legacyPlacement).Collider!.Friction == Collider.DefaultFriction);
+    brush.Collider.Friction = 0f;
+    var zero = EditorLevelManager.CaptureLevel(new[] { brush }).Placeables.Single();
+    Check(Prefab.InstantiateAll(new PrefabData { Placeables = new[] { zero } }, Game.Instance.World)
+        .Single().Collider!.Friction == 0f);
 });
 
 RunScene("Collider SurfaceType persists through maps, prefab insertion and inspector undo", () =>
@@ -6742,7 +7796,287 @@ if (args.Contains("--imgui"))
                 ProjectShockGL.Audio.Audio.ApplyGroups(new ProjectShockGL.Audio.AudioGroupsAsset());
             }
         });
-        RunScene("Real Texture window draws face controls, fits through its button and restores with undo", () =>
+        RunScene("Brush modes appear in the toolbar and Ctrl alone enables temporary snap", () =>
+        {
+            var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+            var field = typeof(Editor).GetField("_windowSize",flags)!;
+            var oldSize = field.GetValue(null);
+            var displaySize=io.DisplaySize;
+            var method = typeof(Editor).GetMethod("DrawToolbar",flags)!;
+            SceneObjects.Create(PlaceableType.Brush);
+            BrushShapeEditor.SetMode(BrushShapeMode.Object);
+            UndoRedo.Clear();
+            ObjectManipulator.SnapEnabled = false;
+            try
+            {
+                field.SetValue(null,new Vector2(1920,1080));
+                io.DisplaySize=new Vector2(1920,1080);
+                void Toolbar() => method.Invoke(null,null);
+                Frame(Toolbar);
+                for(var x=300; x<800 && BrushShapeEditor.Mode != BrushShapeMode.Vertices; x+=3)
+                {
+                    Frame(Toolbar,x,40,true); Frame(Toolbar,x,40,false);
+                }
+                Check(BrushShapeEditor.Mode == BrushShapeMode.Vertices && !UndoRedo.CanUndo);
+                for(var x=300; x<800 && BrushShapeEditor.Mode != BrushShapeMode.Faces; x+=3)
+                {
+                    Frame(Toolbar,x,40,true); Frame(Toolbar,x,40,false);
+                }
+                Check(BrushShapeEditor.Mode == BrushShapeMode.Faces);
+                io.AddKeyEvent(ImGuiNET.ImGuiKey.ModCtrl,true);
+                Frame(Toolbar); Frame(Toolbar);
+                Check(ObjectManipulator.TemporarySnap);
+                io.AddKeyEvent(ImGuiNET.ImGuiKey.ModCtrl,false);
+                io.AddKeyEvent(ImGuiNET.ImGuiKey.ModShift,true);
+                Frame(Toolbar); Frame(Toolbar);
+                Check(!ObjectManipulator.TemporarySnap);
+            }
+            finally
+            {
+                io.AddKeyEvent(ImGuiNET.ImGuiKey.ModCtrl,false);
+                io.AddKeyEvent(ImGuiNET.ImGuiKey.ModShift,false);
+                Frame(()=>method.Invoke(null,null)); Frame(()=>method.Invoke(null,null));
+                BrushShapeEditor.SetMode(BrushShapeMode.Object);
+                field.SetValue(null,oldSize);
+                io.DisplaySize=displaySize;
+                BrushSliceWindow.Cancel();
+            }
+        });
+        RunScene("Orthographic Slice drags a line, previews without mutation and cancels with Escape", () =>
+        {
+            var camera=ProjectShockGL.Rendering.Camera.Active;
+            var transform=TransformState.Capture(camera.Transform);
+            var aspect=camera.AspectRatio;var ortho=camera.Orthographic;var size=camera.OrthoSize;
+            var brush=(Brush)SceneObjects.Create(PlaceableType.Brush,position:new Vector3(0,0,-4));
+            var before=InspectorState.Capture(brush);UndoRedo.Clear();
+            var flags=System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static;
+            var pointField=typeof(BrushSliceWindow).GetField("_point",flags)!;
+            var normalField=typeof(BrushSliceWindow).GetField("_normal",flags)!;
+            try
+            {
+                camera.Transform.Position=Vector3.Zero;camera.Transform.Rotation=Quaternion.Identity;
+                camera.Orthographic=true;camera.OrthoSize=4;camera.AspectRatio=io.DisplaySize.X/io.DisplaySize.Y;
+                BrushSliceWindow.Show();Check(BrushSliceWindow.IsDrawingLine);
+                void DrawSlice()
+                {
+                    BrushSliceWindow.Draw();
+                    BrushSliceWindow.DrawScene(io.DisplaySize,Vector2.Zero,io.DisplaySize,true);
+                }
+                Frame(DrawSlice);Frame(DrawSlice);
+                var centre=io.DisplaySize/2;
+                Frame(DrawSlice,centre.X-60,centre.Y-80,true);
+                Frame(DrawSlice,centre.X+60,centre.Y+80,true);
+                Check(BrushSliceWindow.IsDrawingLine && InspectorState.Capture(brush)==before);
+                Frame(DrawSlice,centre.X+60,centre.Y+80,false);
+                Check(!BrushSliceWindow.IsDrawingLine && BrushSliceWindow.Open && !UndoRedo.CanUndo);
+                var point=(Vector3)pointField.GetValue(null)!;var normal=(Vector3)normalField.GetValue(null)!;
+                Check(Math.Abs(normal.X)>.1f && Math.Abs(normal.Y)>.1f && Math.Abs(normal.Z)<.0001f);
+                var parts=BrushSlice.Split(brush.CaptureData(),point,normal);
+                parts.Negative.Validate();parts.Positive.Validate();
+                BrushSliceWindow.BeginLine();
+                Frame(DrawSlice,centre.X-80,centre.Y,true);
+                Frame(DrawSlice,centre.X+80,centre.Y,true);
+                io.AddKeyEvent(ImGuiNET.ImGuiKey.Escape,true);
+                Frame(DrawSlice,centre.X+80,centre.Y,true);Frame(DrawSlice,centre.X+80,centre.Y,true);
+                Check(!BrushSliceWindow.IsDrawingLine && BrushSliceWindow.Open);
+                Check((Vector3)pointField.GetValue(null)! == point && (Vector3)normalField.GetValue(null)! == normal);
+                Check(InspectorState.Capture(brush)==before && !UndoRedo.CanUndo);
+                io.AddKeyEvent(ImGuiNET.ImGuiKey.Escape,false);
+                Frame(DrawSlice);Frame(DrawSlice);
+                var split=SceneObjects.Slice(brush,point,normal);
+                Check(split.Length==2);UndoRedo.Undo();Check(InspectorState.Capture(brush)==before);
+            }
+            finally
+            {
+                io.AddKeyEvent(ImGuiNET.ImGuiKey.Escape,false);
+                BrushSliceWindow.Cancel();Frame(()=>{});Frame(()=>{});
+                transform.Apply(camera.Transform);camera.AspectRatio=aspect;camera.Orthographic=ortho;camera.OrthoSize=size;
+            }
+        });        RunScene("Object Resize handles move a Brush in SceneView and Escape restores its complete shape", () =>
+        {
+            var camera=ProjectShockGL.Rendering.Camera.Active;
+            var transform=TransformState.Capture(camera.Transform);
+            var aspect=camera.AspectRatio;var ortho=camera.Orthographic;
+            var brush=(Brush)SceneObjects.Create(PlaceableType.Brush,position:new Vector3(0,0,-4));
+            var before=JsonConvert.SerializeObject(brush.CaptureData());
+            var pose=TransformState.Capture(brush.Transform);
+            var oldMode=ObjectManipulator.Mode;var oldLocal=ObjectManipulator.Local;
+            try
+            {
+                camera.Transform.Position=Vector3.Zero;camera.Transform.Rotation=Quaternion.Identity;
+                camera.AspectRatio=io.DisplaySize.X/io.DisplaySize.Y;camera.Orthographic=false;
+                BrushShapeEditor.SetMode(BrushShapeMode.Object);ObjectManipulator.Mode=ManipulationMode.Resize;ObjectManipulator.Local=true;
+                UndoRedo.Clear();
+                void DrawResize()
+                {
+                    ImGuiNET.ImGui.Begin("Resize test");
+                    ObjectManipulator.Draw(io.DisplaySize,Vector2.Zero,io.DisplaySize,true);
+                    ImGuiNET.ImGui.End();
+                }
+                var vp=camera.GetViewMatrix()*camera.GetProjectionMatrix();
+                GizmoMath.Project(brush.Transform.TransformPoint(new Vector3(.5f,0,0)),vp,io.DisplaySize,out var handle);
+                Frame(DrawResize);Frame(DrawResize);
+                Frame(DrawResize,handle.X,handle.Y,true);Check(ObjectResizer.IsDragging);
+                Frame(DrawResize,handle.X+40,handle.Y,true);
+                Check(JsonConvert.SerializeObject(brush.CaptureData())!=before && TransformState.Capture(brush.Transform)==pose);
+                io.AddKeyEvent(ImGuiNET.ImGuiKey.Escape,true);
+                Frame(DrawResize,handle.X+40,handle.Y,true);Frame(DrawResize,handle.X+40,handle.Y,true);
+                Check(!ObjectResizer.IsDragging && JsonConvert.SerializeObject(brush.CaptureData())==before && !UndoRedo.CanUndo);
+            }
+            finally
+            {
+                io.AddKeyEvent(ImGuiNET.ImGuiKey.Escape,false);
+                ObjectManipulator.Cancel();ObjectManipulator.Mode=oldMode;ObjectManipulator.Local=oldLocal;
+                Frame(()=>{});Frame(()=>{});
+                transform.Apply(camera.Transform);camera.AspectRatio=aspect;camera.Orthographic=ortho;
+            }
+        });        RunScene("Slice point picking toggles off, undoes points and Escape keeps the prior plane open", () =>
+        {
+            var brush=(Brush)SceneObjects.Create(PlaceableType.Brush);
+            UndoRedo.Clear();
+            var before=InspectorState.Capture(brush);
+            BrushSliceWindow.Show();
+            var flags=System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static;
+            var pointField=typeof(BrushSliceWindow).GetField("_point",flags)!;
+            var normalField=typeof(BrushSliceWindow).GetField("_normal",flags)!;
+            var oldPoint=(Vector3)pointField.GetValue(null)!;
+            var oldNormal=(Vector3)normalField.GetValue(null)!;
+            void DrawSlice()
+            {
+                BrushSliceWindow.Draw();
+                BrushSliceWindow.DrawScene(io.DisplaySize,Vector2.Zero,io.DisplaySize,false);
+            }
+            try
+            {
+                Frame(DrawSlice);Frame(DrawSlice);
+                var buttonY=0;
+                for(var y=110;y<200 && !BrushSliceWindow.IsPicking;y+=2)
+                {
+                    Frame(DrawSlice,25,y,true);Frame(DrawSlice,25,y,false);
+                    if(BrushSliceWindow.IsPicking) buttonY=y;
+                }
+                Check(BrushSliceWindow.IsPicking && buttonY!=0);
+                Frame(DrawSlice,25,buttonY,true);Frame(DrawSlice,25,buttonY,false);
+                Check(!BrushSliceWindow.IsPicking && BrushSliceWindow.Open);
+                BrushSliceWindow.BeginPicking();
+                Check(BrushSliceWindow.AddPoint(new(-.5f,0,-.5f)));
+                Check(BrushSliceWindow.AddPoint(new(.5f,0,-.5f)));
+                io.AddKeyEvent(ImGuiNET.ImGuiKey.Backspace,true);
+                Frame(DrawSlice);Frame(DrawSlice);
+                Check(BrushSliceWindow.Hint.Contains("(1/3)"));
+                io.AddKeyEvent(ImGuiNET.ImGuiKey.Backspace,false);
+                Frame(DrawSlice);Frame(DrawSlice);
+                io.AddKeyEvent(ImGuiNET.ImGuiKey.Escape,true);
+                Frame(DrawSlice);Frame(DrawSlice);Frame(DrawSlice);
+                Check(BrushSliceWindow.Open && !BrushSliceWindow.IsPicking);
+                Check((Vector3)pointField.GetValue(null)! ==oldPoint && (Vector3)normalField.GetValue(null)! ==oldNormal);
+                io.AddKeyEvent(ImGuiNET.ImGuiKey.Escape,false);
+                Frame(DrawSlice);Frame(DrawSlice);
+                BrushSliceWindow.BeginPicking();
+                Check(BrushSliceWindow.AddPoint(new(-.5f,0,-.5f)));
+                Check(BrushSliceWindow.AddPoint(new(.5f,0,-.5f)));
+                Check(!BrushSliceWindow.AddPoint(new(0,.5f,-.5f)) && BrushSliceWindow.IsPicking);
+                Check(BrushSliceWindow.Hint.Contains("(2/3)") && (Vector3)normalField.GetValue(null)! ==oldNormal);
+                Check(BrushSliceWindow.AddPoint(new(0,0,.5f)) && !BrushSliceWindow.IsPicking && BrushSliceWindow.Open);
+                Check(InspectorState.Capture(brush)==before && !UndoRedo.CanUndo);
+            }
+            finally
+            {
+                io.AddKeyEvent(ImGuiNET.ImGuiKey.Escape,false);
+                io.AddKeyEvent(ImGuiNET.ImGuiKey.Backspace,false);
+                BrushSliceWindow.Cancel();
+                Frame(()=>{});Frame(()=>{});
+            }
+        });        RunScene("Slice preview cancels with Escape without modifying geometry or history", () =>
+        {
+            var brush=(Brush)SceneObjects.Create(PlaceableType.Brush);
+            var before=InspectorState.Capture(brush);UndoRedo.Clear();
+            BrushSliceWindow.Show();Check(BrushSliceWindow.Open);
+            void DrawSlice()
+            {
+                BrushSliceWindow.Draw();
+                BrushSliceWindow.DrawScene(io.DisplaySize,Vector2.Zero,io.DisplaySize,false);
+            }
+            Frame(DrawSlice);Frame(DrawSlice);
+            Check(InspectorState.Capture(brush)==before && !UndoRedo.CanUndo);
+            io.AddKeyEvent(ImGuiNET.ImGuiKey.Escape,true);
+            Frame(DrawSlice);Frame(DrawSlice);
+            Check(!BrushSliceWindow.Open && !UndoRedo.CanUndo && InspectorState.Capture(brush)==before);
+            Check(Game.Instance.World.GetAllObjects(true).Length==1);
+            io.AddKeyEvent(ImGuiNET.ImGuiKey.Escape,false);
+            Frame(()=>{});Frame(()=>{});
+        });        RunScene("Texture window picks Brush polygon in SceneView and fits it with undo", () =>
+        {
+            var camera = ProjectShockGL.Rendering.Camera.Active;
+            var transform = TransformState.Capture(camera.Transform);
+            var aspect = camera.AspectRatio;
+            var ortho = camera.Orthographic;
+            var brush = (Brush)SceneObjects.Create(PlaceableType.Brush,position:new Vector3(0,0,-8));
+            brush.SetData(BrushData.CreateBox(new Vector3(2,4,6)));
+            var id = brush.CaptureData().Faces[4].Id;
+            UndoRedo.Clear();
+            BrushShapeEditor.SetMode(BrushShapeMode.Vertices);
+            BrushTextureWindow.Open = true;
+            Check(BrushShapeEditor.Mode == BrushShapeMode.Object);
+            try
+            {
+                camera.Transform.Position = Vector3.Zero;
+                camera.Transform.Rotation = Quaternion.Identity;
+                camera.AspectRatio = io.DisplaySize.X/io.DisplaySize.Y;
+                camera.Orthographic = false;
+                Selection.Object = null;
+                BrushTextureWindow.PickAt(io.DisplaySize/2,io.DisplaySize);
+                Check(Selection.Object == brush);
+                var before = InspectorState.Capture(brush);
+                void DrawTexture() => BrushTextureWindow.Draw(io.DisplaySize,Vector2.Zero,io.DisplaySize);
+                Frame(DrawTexture);
+                for(var y=200;y<330 && brush.CaptureData().Faces.Single(f=>f.Id==id).Settings.TextureScale == null;y+=3)
+                {
+                    Frame(DrawTexture,20,y,true); Frame(DrawTexture,20,y,false);
+                }
+                Check(brush.CaptureData().Faces.Single(f=>f.Id==id).Settings.TextureScale == new Vector2(.5f,.25f));
+                Check(brush.CaptureData().Faces.Where(f=>f.Id!=id).All(f=>f.Settings.TextureScale == null));
+                UndoRedo.Undo(); Check(InspectorState.Capture(brush)==before);
+                UndoRedo.Redo(); Check(brush.CaptureData().Faces.Single(f=>f.Id==id).Settings.TextureScale == new Vector2(.5f,.25f));
+                BrushShapeEditor.SetMode(BrushShapeMode.Faces);
+                Check(!BrushTextureWindow.Open);
+            }
+            finally
+            {
+                BrushTextureWindow.Open = false;
+                BrushShapeEditor.SetMode(BrushShapeMode.Object);
+                transform.Apply(camera.Transform); camera.AspectRatio=aspect; camera.Orthographic=ortho;
+            }
+        });        RunScene("Texture NoDraw checkbox edits Brush and BrushBox faces with shared UndoRedo", () =>
+        {
+            var flags=System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static;
+            var method=typeof(BrushTextureWindow).GetMethod("DrawSettings",flags)!;
+            var faceField=typeof(BrushTextureWindow).GetField("_face",flags)!;
+            var polygonField=typeof(BrushTextureWindow).GetField("_polygon",flags)!;
+            var oldFace=faceField.GetValue(null);var oldPolygon=polygonField.GetValue(null);
+            try
+            {
+                foreach(var type in new[]{PlaceableType.BrushBox,PlaceableType.Brush})
+                {
+                    var obj=SceneObjects.Create(type);UndoRedo.Clear();
+                    faceField.SetValue(null,BrushFace.PositiveZ);
+                    if(obj is Brush brush) polygonField.SetValue(null,brush.CaptureData().Faces[0].Id);
+                    var point=Vector2.Zero;
+                    void Settings()
+                    {
+                        ImGuiNET.ImGui.Begin("NoDraw controls");
+                        method.Invoke(null,[obj]);
+                        point=(ImGuiNET.ImGui.GetItemRectMin()+ImGuiNET.ImGui.GetItemRectMax())*.5f;
+                        ImGuiNET.ImGui.End();
+                    }
+                    Frame(Settings);Frame(Settings);
+                    Frame(Settings,point.X,point.Y,true);Frame(Settings,point.X,point.Y,false);
+                    bool NoDraw()=>obj is Brush convex?convex.CaptureData().Faces[0].Settings.NoDraw:((BrushBox)obj).Faces.GetValueOrDefault(BrushFace.PositiveZ)?.NoDraw==true;
+                    Check(NoDraw() && UndoRedo.CanUndo);UndoRedo.Undo();Check(!NoDraw());UndoRedo.Redo();Check(NoDraw());
+                }
+            }
+            finally {faceField.SetValue(null,oldFace);polygonField.SetValue(null,oldPolygon);}
+        });        RunScene("Real Texture window draws face controls, fits through its button and restores with undo", () =>
         {
             var brush = (BrushBox)SceneObjects.Create(PlaceableType.BrushBox);
             brush.Size = new Vector3(2, 4, 6);
@@ -7024,7 +8358,7 @@ if (args.Contains("--imgui"))
             }
             finally { UIEditor.Open = previousUI; }
         });
-        RunScene("Real Scene Ctrl-click toggles membership and multiple Inspector does not edit objects", () =>
+        RunScene("Real Scene Shift-click toggles membership and multiple Inspector does not edit objects", () =>
         {
             var a = SceneObjects.Create(PlaceableType.BrushBox);
             var b = SceneObjects.Create(PlaceableType.BrushBox);
@@ -7042,7 +8376,7 @@ if (args.Contains("--imgui"))
                 Frame(Scene, 30, firstRowY);
                 Frame(Scene, 30, firstRowY, true); Frame(Scene, 30, firstRowY, false);
                 Check(Selection.Object == a && Selection.Objects.Length == 1);
-                io.AddKeyEvent(ImGuiNET.ImGuiKey.ModCtrl, true);
+                io.AddKeyEvent(ImGuiNET.ImGuiKey.ModShift, true);
                 Frame(Scene, 30, secondRowY);
                 Frame(Scene, 30, secondRowY, true); Frame(Scene, 30, secondRowY, false);
                 Check(Selection.Contains(a) && Selection.Contains(b) && Selection.Objects.Length == 2);
@@ -7054,7 +8388,7 @@ if (args.Contains("--imgui"))
             }
             finally
             {
-                io.AddKeyEvent(ImGuiNET.ImGuiKey.ModCtrl, false);
+                io.AddKeyEvent(ImGuiNET.ImGuiKey.ModShift, false);
                 Frame(Scene);
                 sizeField.SetValue(null, previousSize);
             }
@@ -7186,17 +8520,185 @@ if (args.Contains("--imgui"))
             Check(world.GetAllObjects(true).Length==0 && brush!.IsDestroyed);
             UndoRedo.Redo();
             Check(Selection.Object==reference.Current && !reference.Current.IsDestroyed);
-            Frame(Inspector.Draw);
-            for(var y=310;y<=560 && world.GetAllObjects(true).Length>0;y+=3)
+            var deletePosition = Vector2.Zero;
+            Frame(() =>
             {
-                Frame(Inspector.Draw,185,y,true);
-                Frame(Inspector.Draw,185,y,false);
-            }
+                Inspector.Draw();
+                ImGuiNET.ImGui.Begin("Inspector");
+                deletePosition = new Vector2(205, ImGuiNET.ImGui.GetCursorScreenPos().Y - ImGuiNET.ImGui.GetStyle().ItemSpacing.Y - ImGuiNET.ImGui.GetFrameHeight() * .5f);
+                ImGuiNET.ImGui.End();
+            });
+            Frame(Inspector.Draw, deletePosition.X, deletePosition.Y, true);
+            Frame(Inspector.Draw, deletePosition.X, deletePosition.Y, false);
             Check(world.GetAllObjects(true).Length==0);
             UndoRedo.Undo();
             Check(Selection.Object==reference.Current && world.GetAllObjects(true).Length==1);
             UndoRedo.Undo();
             Check(world.GetAllObjects(true).Length==0);
+        });
+        RunScene("Shift-click selects Brush vertices even where the existing gizmo overlaps them", () =>
+        {
+            var camera = ProjectShockGL.Rendering.Camera.Active;
+            var transform = TransformState.Capture(camera.Transform);
+            var aspect = camera.AspectRatio;
+            var ortho = camera.Orthographic;
+            var brush = (Brush)SceneObjects.Create(PlaceableType.Brush, position: new Vector3(0, 0, -4));
+            brush.SetData(BrushData.CreateBox(new Vector3(.4f)));
+            var original = brush.CaptureData();
+            var selected = (HashSet<Guid>)typeof(BrushShapeEditor).GetField("Selected", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null)!;
+            try
+            {
+                camera.Transform.Position = Vector3.Zero;
+                camera.Transform.Rotation = Quaternion.Identity;
+                camera.AspectRatio = io.DisplaySize.X / io.DisplaySize.Y;
+                camera.Orthographic = false;
+                ObjectManipulator.Local = false;
+                ObjectManipulator.SnapEnabled = false;
+                BrushShapeEditor.SetMode(BrushShapeMode.Vertices);
+                void DrawShape()
+                {
+                    ImGuiNET.ImGui.Begin("Vertex selection test");
+                    BrushShapeEditor.Draw(io.DisplaySize, Vector2.Zero, io.DisplaySize, true);
+                    ImGuiNET.ImGui.End();
+                }
+                var vp = camera.GetViewMatrix() * camera.GetProjectionMatrix();
+                GizmoMath.Project(brush.Transform.TransformPoint(original.Vertices[7].Position), vp, io.DisplaySize, out var left);
+                GizmoMath.Project(brush.Transform.TransformPoint(original.Vertices[6].Position), vp, io.DisplaySize, out var right);
+                Frame(DrawShape, left.X, left.Y, true); Frame(DrawShape, left.X, left.Y, false);
+                Check(selected.SetEquals([original.Vertices[7].Id]));
+                io.AddKeyEvent(ImGuiNET.ImGuiKey.ModShift, true);
+                Frame(DrawShape);
+                Frame(DrawShape, right.X, right.Y, true);
+                Check(!BrushShapeEditor.IsDragging && selected.SetEquals([original.Vertices[7].Id, original.Vertices[6].Id]));
+                Frame(DrawShape, right.X, right.Y, false);
+                Frame(DrawShape, right.X, right.Y, true); Frame(DrawShape, right.X, right.Y, false);
+                Check(selected.SetEquals([original.Vertices[7].Id]));
+                Frame(DrawShape, right.X, right.Y, true); Frame(DrawShape, right.X, right.Y, false);
+                Frame(DrawShape, 15, 950, true); Frame(DrawShape, 15, 950, false);
+                Check(selected.Count == 2);
+                io.AddKeyEvent(ImGuiNET.ImGuiKey.ModShift, false);
+                Frame(DrawShape);
+                var pivot = (left + right) / 2;
+                Frame(DrawShape, pivot.X, pivot.Y - 40, true);
+                Check(BrushShapeEditor.IsDragging);
+                Frame(DrawShape, pivot.X, pivot.Y - 60, true);
+                Frame(DrawShape, pivot.X, pivot.Y - 60, false);
+                var after = brush.CaptureData();
+                Check(after.Vertices[7].Position.Y > original.Vertices[7].Position.Y && after.Vertices[7].Position.Y == after.Vertices[6].Position.Y);
+                Check(after.Vertices[0].Position == original.Vertices[0].Position);
+                UndoRedo.Undo(); Check(brush.CaptureData().Vertices.SequenceEqual(original.Vertices));
+                BrushShapeEditor.Select(brush, original.Vertices[7].Id);
+                Check(BrushShapeEditor.BeginDrag(brush, Vector3.UnitY, left, camera.Transform.Forward, vp, io.DisplaySize));
+                Check(BrushShapeEditor.ApplyDelta(Vector3.UnitY * .2f));
+                Check(brush.CaptureData().Faces.Length > original.Faces.Length);
+                io.AddKeyEvent(ImGuiNET.ImGuiKey.Escape, true);
+                Frame(DrawShape, left.X, left.Y, true);
+                Check(!BrushShapeEditor.IsDragging && JsonConvert.SerializeObject(brush.CaptureData()) == JsonConvert.SerializeObject(original));
+                io.AddKeyEvent(ImGuiNET.ImGuiKey.Escape, false);
+                Frame(DrawShape);
+                Frame(DrawShape);
+            }
+            finally
+            {
+                io.AddKeyEvent(ImGuiNET.ImGuiKey.ModShift, false);
+                io.AddKeyEvent(ImGuiNET.ImGuiKey.Escape, false);
+                BrushShapeEditor.Cancel(); BrushShapeEditor.SetMode(BrushShapeMode.Object);
+                transform.Apply(camera.Transform); camera.AspectRatio = aspect; camera.Orthographic = ortho;
+            }
+        });
+        RunScene("Real Brush shape handles select faces, drag, undo and cancel with Escape", () =>
+        {
+            var camera = ProjectShockGL.Rendering.Camera.Active;
+            var transform = TransformState.Capture(camera.Transform);
+            var aspect = camera.AspectRatio;
+            var ortho = camera.Orthographic;
+            var brush = (Brush)SceneObjects.Create(PlaceableType.Brush, position: new Vector3(0, 0, -4));
+            var original = brush.CaptureData();
+            try
+            {
+                camera.Transform.Position = Vector3.Zero;
+                camera.Transform.Rotation = Quaternion.Identity;
+                camera.AspectRatio = io.DisplaySize.X / io.DisplaySize.Y;
+                camera.Orthographic = false;
+                ObjectManipulator.Local = false;
+                ObjectManipulator.SnapEnabled = false;
+                BrushShapeEditor.SetMode(BrushShapeMode.Faces);
+                void DrawShape()
+                {
+                    ImGuiNET.ImGui.Begin("Shape test");
+                    BrushShapeEditor.Draw(io.DisplaySize, Vector2.Zero, io.DisplaySize, true);
+                    ImGuiNET.ImGui.End();
+                }
+                Frame(DrawShape);
+                Frame(DrawShape);
+                var center = io.DisplaySize / 2;
+                Frame(DrawShape, center.X, center.Y, true);
+                Frame(DrawShape, center.X, center.Y, false);
+                Frame(DrawShape, center.X + 40, center.Y, true);
+                Check(BrushShapeEditor.IsDragging);
+                Frame(DrawShape, center.X + 65, center.Y, true);
+                Check(!brush.CaptureData().Vertices.SequenceEqual(original.Vertices));
+                Frame(DrawShape, center.X + 65, center.Y, false);
+                Check(!BrushShapeEditor.IsDragging && UndoRedo.CanUndo);
+                UndoRedo.Undo(); Check(brush.CaptureData().Vertices.SequenceEqual(original.Vertices));
+                Frame(DrawShape, center.X + 40, center.Y, true);
+                Frame(DrawShape, center.X + 65, center.Y, true);
+                io.AddKeyEvent(ImGuiNET.ImGuiKey.Escape, true);
+                Frame(DrawShape, center.X + 65, center.Y, true);
+                Check(!BrushShapeEditor.IsDragging && brush.CaptureData().Vertices.SequenceEqual(original.Vertices));
+                io.AddKeyEvent(ImGuiNET.ImGuiKey.Escape, false);
+                Frame(DrawShape);
+                Frame(DrawShape);
+            }
+            finally
+            {
+                BrushShapeEditor.Cancel();
+                BrushShapeEditor.SetMode(BrushShapeMode.Object);
+                io.AddKeyEvent(ImGuiNET.ImGuiKey.Escape, false);
+                transform.Apply(camera.Transform);
+                camera.AspectRatio = aspect;
+                camera.Orthographic = ortho;
+            }
+        });
+        RunScene("Real ImGui Brush creation, conversion and Inspector editing use the shared history", () =>
+        {
+            var world = Game.Instance.World;
+            Frame(Palette.Draw);
+            for (var y = 850; y <= 895 && world.GetAllObjects(true).Length == 0; y += 2)
+            {
+                Frame(Palette.Draw, 35, y, true);
+                Frame(Palette.Draw, 35, y, false);
+            }
+            Check(Selection.Object is Brush && UndoRedo.CanUndo);
+            UndoRedo.Undo(); Check(world.GetAllObjects(true).Length == 0);
+            var box = (BrushBox)SceneObjects.Create(PlaceableType.BrushBox);
+            var reference = EditorObjectReference.Get(box);
+            var convertPosition = Vector2.Zero;
+            Frame(() =>
+            {
+                Inspector.Draw();
+                ImGuiNET.ImGui.Begin("Inspector");
+                var deletePosition = new Vector2(205, ImGuiNET.ImGui.GetCursorScreenPos().Y - ImGuiNET.ImGui.GetStyle().ItemSpacing.Y - ImGuiNET.ImGui.GetFrameHeight() * .5f);
+                ImGuiNET.ImGui.End();
+                convertPosition = deletePosition - new Vector2(0, ImGuiNET.ImGui.GetFrameHeightWithSpacing() + ImGuiNET.ImGui.GetStyle().ItemSpacing.Y + 1);
+            });
+            Frame(Inspector.Draw, convertPosition.X, convertPosition.Y, true);
+            Frame(Inspector.Draw, convertPosition.X, convertPosition.Y, false);
+            Check(box.IsDestroyed && reference.Current is Brush);
+            Frame(Inspector.Draw);
+            var brush = (Brush)reference.Current;
+            var before = InspectorState.Capture(brush);
+            // Locate a continuous numeric control by dragging through the texture-scale row.
+            for (var y = 175; y <= 230 && InspectorState.Capture(brush) == before; y += 2)
+            {
+                Frame(Inspector.Draw, 30, y, true);
+                Frame(Inspector.Draw, 50, y, true);
+                Frame(Inspector.Draw, 50, y, false);
+            }
+            Check(InspectorState.Capture(brush) != before);
+            UndoRedo.Undo(); Check(InspectorState.Capture(brush) == before);
+            UndoRedo.Undo(); Check(reference.Current is BrushBox);
+            UndoRedo.Redo(); Check(reference.Current is Brush);
         });
         RunScene("Real ImGui camera capture resolution editing participates in Undo/Redo", () =>
         {
@@ -7290,6 +8792,7 @@ static void RecordInspector(GameObject obj, string field, Action change, bool ed
 
 static bool SameEnvironment(EnvironmentData a, EnvironmentData b) =>
     a.SkyColorEnabled == b.SkyColorEnabled && a.SkyColor.Equals(b.SkyColor) &&
+    a.SkyLightingEnabled == b.SkyLightingEnabled && a.SkyLightingIntensity == b.SkyLightingIntensity &&
     a.AmbientColor.Equals(b.AmbientColor) && a.DynamicAmbientColorEnabled==b.DynamicAmbientColorEnabled && a.DynamicAmbientColor.Equals(b.DynamicAmbientColor) && a.IsFogEnabled == b.IsFogEnabled &&
     a.FogColor.Equals(b.FogColor) && a.FogNear == b.FogNear && a.FogFar == b.FogFar;
 

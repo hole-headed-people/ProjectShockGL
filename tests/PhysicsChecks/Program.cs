@@ -6,6 +6,161 @@ using Body = ProjectShockGL.Core.Object;
 
 Physics.Initialize();
 
+Run("Convex SAT is symmetric and distinguishes empty ramp bounds from actual volume", scene =>
+{
+    var ramp=scene.World.Spawn<Brush>();ramp.SetData(ConvexRamp());
+    var second=scene.World.Spawn<Brush>();second.SetData(BrushData.CreateBox(new Vector3(.2f)));
+    second.Transform.Position=new Vector3(.5f,1.5f,0);
+    Check(!ramp.Collider!.Intersects(second.Collider!) && !second.Collider!.Intersects(ramp.Collider));
+    second.Transform.Position=new Vector3(3,1,0);
+    second.Transform.Rotation=Quaternion.CreateFromYawPitchRoll(.4f,.3f,.2f);
+    Check(ramp.Collider.Intersects(second.Collider!) && second.Collider!.Intersects(ramp.Collider));
+    var collider=(ConvexCollider)second.Collider!;
+    collider.IsEnabled=false;
+    var cube=scene.World.Spawn<Brush>();cube.SetData(BrushData.CreateBox(new Vector3(2)));
+    cube.Transform.Position=new Vector3(-5,0,0);
+    foreach(var direction in new[] {Vector3.UnitX,-Vector3.UnitX,Vector3.UnitY})
+    {
+        Check(Physics.Raycast(new Vector3(-4,0,0),direction,.5f,-1,out var boundary));
+        NearFloat(boundary.Distance,0,.0001f);
+    }
+    cube.Collider!.Friction=1.25f;cube.Collider.SurfaceType="Metal";
+    Check(cube.Collider.Friction==1.25f && cube.Collider.SurfaceType=="Metal");
+});
+
+Run("Convex Brush queries use its sloped faces rather than its bounds", scene =>
+{
+    var brush = scene.World.Spawn<Brush>(); brush.SetData(ConvexRamp());
+    Check(brush.Collider is ConvexCollider);
+    Check(Physics.Raycast(new Vector3(2,5,0),-Vector3.UnitY,10,-1,out var ray) && ray.Object == brush);
+    NearFloat(ray.Point.Y,1,.0001f);
+    Near(ray.Normal,Vector3.Normalize(new Vector3(-.5f,1,0)));
+    Check(!Physics.Raycast(new Vector3(.5f,1.5f,-3),Vector3.UnitZ,6,-1,out _));
+    Check(Physics.Raycast(new Vector3(2,0,0),Vector3.UnitY,3,-1,out var inside));
+    NearFloat(inside.Distance,1,.0001f);
+    Check(!Physics.OverlapSphere(new Vector3(.5f,1.5f,0),.1f,-1,out _));
+    Check(Physics.OverlapSphere(new Vector3(3,1,0),.1f,-1,out var hit) && hit == brush.Collider);
+    Check(!Physics.OverlapCapsule(new Vector3(.5f,1.5f,-1),new Vector3(.5f,1.5f,1),.1f,-1,out _));
+    Check(Physics.OverlapCapsule(new Vector3(2,.9f,-1),new Vector3(2,.9f,1),.2f,-1,out _));
+    var other = scene.Body(new Vector3(.5f,1.5f,0));
+    var box = other.AddComponent<BoxCollider>(); box.HalfExtents = new Vector3(.1f);
+    Check(!box.Intersects(brush.Collider!) && !brush.Collider!.Intersects(box));
+    other.Transform.Position = new Vector3(3,1,0);
+    Check(box.Intersects(brush.Collider!) && brush.Collider!.Intersects(box));
+});
+Run("Convex sphere and capsule overlap handle rounded edges without plane-offset false positives", scene =>
+{
+    var brush = scene.World.Spawn<Brush>(); brush.SetData(BrushData.CreateBox(new Vector3(2)));
+    Check(!Physics.OverlapSphere(new Vector3(1.09f,1.09f,0),.1f,-1,out _));
+    Check(Physics.OverlapSphere(new Vector3(1.07f,1.07f,0),.1f,-1,out _));
+    Check(!Physics.OverlapCapsule(new Vector3(1.09f,1.09f,-.5f),new Vector3(1.09f,1.09f,.5f),.1f,-1,out _));
+    Check(Physics.OverlapCapsule(new Vector3(1.07f,1.07f,-.5f),new Vector3(1.07f,1.07f,.5f),.1f,-1,out _));
+});
+Run("Convex transforms, shape replacement and queries respect filters and lifecycle", scene =>
+{
+    var brush = scene.World.Spawn<Brush>(); brush.SetData(ConvexRamp());
+    brush.Transform.Position = new Vector3(10,3,-2);
+    brush.Transform.Scale = new Vector3(-2,3,.5f);
+    brush.Transform.Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY,.6f);
+    var collider = (ConvexCollider)brush.Collider!;
+    collider.Center = new Vector3(.2f,0,.1f);
+    var surface = brush.Transform.TransformPoint(new Vector3(2,1,0)+collider.Center);
+    var normal = Vector3.Normalize(Vector3.Transform(new Vector3(-.5f/(-2),1f/3,0),brush.Transform.Rotation));
+    Check(Physics.Raycast(surface+normal*2,-normal,3,-1,out var hit));
+    Check(Vector3.Distance(hit.Point,surface)<.001f && Vector3.Dot(normal,hit.Normal)>.999f);
+    collider.IsTrigger=true;
+    Check(!Physics.Raycast(surface+normal*2,-normal,3,-1,out _,new PhysicsQueryFilter { IgnoreTriggers=true }));
+    collider.IsTrigger=false;
+    Check(!Physics.Raycast(surface+normal*2,-normal,3,-1,out _,new PhysicsQueryFilter { IgnoreObject=brush }));
+    collider.IsEnabled=false;
+    Check(!Physics.Raycast(surface+normal*2,-normal,3,-1,out _));
+    collider.IsEnabled=true;
+    brush.SetData(BrushData.CreateBox(new Vector3(2)));
+    Check(brush.GetComponent<ConvexCollider>() == collider);
+    collider.IsTrigger=true;
+    var moving = scene.Sphere(collider.GetWorldCenter(),.1f);
+    Physics.Update();
+    Check(((EventBody)moving.Owner).Events.Contains("trigger-enter"));
+});
+Run("Controller climbs a convex ramp and rejects steep slopes", scene =>
+{
+    var brush=scene.World.Spawn<Brush>(); brush.SetData(ConvexRamp());
+    var owner=scene.Body(new Vector3(.6f,2,0));
+    var controller=owner.AddComponent<CharacterController>();
+    controller.Radius=.2f; controller.Height=1; controller.StepOffset=.3f;
+    controller.Move(new Vector3(0,-2,0));
+    Check(controller.IsGrounded);
+    var initial=owner.Transform.Position;
+    controller.Move(new Vector3(2,0,0));
+    Check(controller.IsGrounded && owner.Transform.Position.X>2.5f && owner.Transform.Position.Y>initial.Y+.8f);
+    Near(controller.GroundNormal,Vector3.Normalize(new Vector3(-.5f,1,0)));
+    owner.Transform.Position=new Vector3(.6f,2,0);
+    controller.SlopeLimit=15;
+    controller.Move(new Vector3(0,-2,0));
+    Check(!controller.IsGrounded);
+});
+Run("Controller climbs convex steps, stops at thin convex walls and recovers overlaps", scene =>
+{
+    var floor=scene.World.Spawn<Brush>(); floor.SetData(BrushData.CreateBox(new Vector3(20,.2f,20)));
+    floor.Transform.Position=new Vector3(0,-.1f,0);
+    var stair=scene.World.Spawn<Brush>(); stair.SetData(BrushData.CreateBox(new Vector3(2,.2f,4)));
+    stair.Transform.Position=new Vector3(2,.1f,0);
+    var owner=scene.Body(new Vector3(0,1.2f,0));
+    var controller=owner.AddComponent<CharacterController>();
+    controller.Move(new Vector3(0,-1,0));
+    controller.Move(new Vector3(2,0,0));
+    Check(controller.IsGrounded && owner.Transform.Position.X>1.9f && owner.Transform.Position.Y>1.1f);
+    var wall=scene.World.Spawn<Brush>(); wall.SetData(BrushData.CreateBox(new Vector3(.02f,10,10)));
+    wall.Transform.Position=new Vector3(4,0,0);
+    controller.Move(new Vector3(10,0,1));
+    Check(owner.Transform.Position.X<3.6f && owner.Transform.Position.Z>.9f);
+    owner.Transform.Position=new Vector3(4,1,0);
+    Physics.Update();
+    Check(!PhysicsHelper.CapsuleIntersectsCollider(controller.GetWorldSegment().a,controller.GetWorldSegment().b,
+        controller.WorldRadius-controller.SkinWidth,wall.Collider!));
+});
+Run("Bepu sphere, box and capsule land on convex geometry and shape changes refresh the hull", scene =>
+{
+    var brush=scene.World.Spawn<Brush>(); brush.SetData(ConvexRamp());
+    var bodies=new List<EventBody>();
+    foreach(var z in new[] {-1f,0f,1f})
+    {
+        var owner=scene.Body(new Vector3(2,4,z));
+        if(z<0) owner.AddComponent<SphereCollider>().Radius=.2f;
+        else if(z==0) owner.AddComponent<BoxCollider>().HalfExtents=new Vector3(.2f);
+        else {var capsule=owner.AddComponent<CapsuleCollider>();capsule.Radius=.2f;capsule.Height=.7f;}
+        var body=owner.AddComponent<Rigidbody>(); body.Constraints=RigidbodyConstraints.FreezePositionX|RigidbodyConstraints.FreezePositionZ|RigidbodyConstraints.FreezeRotation;
+        bodies.Add(owner);
+    }
+    for(var i=0;i<180;i++) Physics.Update(1f/60);
+    Check(bodies.All(body=>body.Transform.Position.Y>1.1f && body.Transform.Position.Y<1.6f));
+    brush.SetData(BrushData.CreateBox(new Vector3(8,.2f,8)));
+    for(var i=0;i<180;i++) Physics.Update(1f/60);
+    Check(bodies.All(body=>body.Transform.Position.Y<.6f && body.Transform.Position.Y>.25f));
+});
+Run("Movable Brush simulates a convex rigidbody, can stop simulation and keeps static defaults", scene =>
+{
+    var floor=scene.Body(new Vector3(0,-.5f,0));floor.IsStatic=true;
+    floor.AddComponent<BoxCollider>().HalfExtents=new Vector3(20,.5f,20);
+    var brush=scene.World.Spawn<Brush>();
+    brush.SetData(BrushData.CreateBox() with { Movable=true,SimulatePhysics=true });
+    brush.Transform.Position=new(0,4,0);
+    var body=brush.GetComponent<Rigidbody>()!;
+    body.Mass=2;body.AngularDamping=1;body.Constraints=RigidbodyConstraints.FreezeRotation;
+    Check(brush.Movable && !brush.IsStatic && brush.Collider is ConvexCollider);
+    for(var i=0;i<180;i++) Physics.Update(1f/60);
+    Check(brush.Transform.Position.Y>.45f && brush.Transform.Position.Y<.55f);
+    brush.SimulatePhysics=false;
+    Check(brush.GetComponent<Rigidbody>()==null && brush.Movable);
+    brush.Transform.Position=new(0,3,0);
+    for(var i=0;i<10;i++) Physics.Update(1f/60);
+    NearFloat(brush.Transform.Position.Y,3);
+    brush.SimulatePhysics=true;
+    for(var i=0;i<180;i++) Physics.Update(1f/60);
+    Check(brush.Transform.Position.Y>.45f && brush.Transform.Position.Y<.55f);
+    var staticBrush=scene.World.Spawn<Brush>();
+    Check(staticBrush.IsStatic && !staticBrush.CaptureData().Movable && !staticBrush.CaptureData().SimulatePhysics);
+});
 Run("Bepu convex bodies preserve an offset shape origin and release hull resources repeatedly", scene =>
 {
     var floor=scene.Body(new Vector3(0,-.5f,0));floor.IsStatic=true;

@@ -126,7 +126,7 @@ internal sealed class WorldLightmaps : IDisposable
     {
         foreach (var command in commands.OfType<MeshCommand>())
         {
-            if (!command.StaticBatchEligible || !command.Lit || command.Shader != null ||
+            if ((!command.StaticBatchEligible && !command.LightmapEligible) || !command.Lit || command.Shader != null ||
                 command.SurfaceMode == SurfaceMode.Transparent || command.Mesh is not { } source ||
                 !_surfaces.TryGetValue(command.LightmapSurface, out var surface))
             {

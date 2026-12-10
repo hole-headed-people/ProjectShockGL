@@ -16,6 +16,7 @@ public class BrushBox : Object
     
     private Vector3 _meshSize;
     private Vector3 _meshScale;
+    private bool _meshEditor;
     
     private float _meshTextureScale;
     
@@ -151,7 +152,7 @@ public class BrushBox : Object
 
     public IReadOnlyDictionary<BrushFace, BrushFaceData> Faces { get; }
 
-    private sealed record FaceBatch(Mesh Mesh, (string Name, TextureFormat Format) Texture, SurfaceMode SurfaceMode, float AlphaCutoff);
+    private sealed record FaceBatch(Mesh Mesh, (string Name, TextureFormat Format) Texture, SurfaceMode SurfaceMode, float AlphaCutoff, bool NoDraw);
 
     public BrushBox()
     {
@@ -191,7 +192,7 @@ public class BrushBox : Object
 
         if (_mesh != null && _meshSize == Size && _meshScale == Transform.Scale &&
             _meshTextureScale == TextureScale && _meshFacesVersion == _facesVersion && _meshTexture == textureKey &&
-            _meshSurfaceMode == SurfaceMode && _meshAlphaCutoff == AlphaCutoff)
+            _meshSurfaceMode == SurfaceMode && _meshAlphaCutoff == AlphaCutoff && _meshEditor == Application.IsEditor)
         {
             return;
         }
@@ -204,7 +205,9 @@ public class BrushBox : Object
             var fullMesh = Content.CreateMesh(data.Vertices, data.Indices);
             created.Add(fullMesh);
             
-            var groups = Enumerable.Range(0, 6).GroupBy(index =>
+            var groups = Enumerable.Range(0, 6)
+                .Where(index => Application.IsEditor || !_faces.TryGetValue((BrushFace)index, out var face) || !face.NoDraw)
+                .GroupBy(index =>
             {
                 _faces.TryGetValue((BrushFace)index, out var settings);
                 
@@ -212,24 +215,24 @@ public class BrushBox : Object
                 
                 return (Texture: BrushFaceData.GetTexture(settings, TextureName, TextureFormat),
                     Mode: mode, Cutoff: settings?.AlphaCutoff ?? AlphaCutoff,
-                    Face: mode == SurfaceMode.Transparent ? index : -1);
+                    Face: mode == SurfaceMode.Transparent ? index : -1, NoDraw: Application.IsEditor && settings?.NoDraw == true);
             }).ToArray();
             
             var batches = groups.Select(group =>
             {
                 var faces = group.ToArray();
-                var mesh = groups.Length == 1 ? fullMesh : Content.CreateMesh(
+                var mesh = groups.Length == 1 && faces.Length == 6 ? fullMesh : Content.CreateMesh(
                     faces.SelectMany(index => data.Vertices.Skip(index * 32).Take(32)).ToArray(),
                     Enumerable.Range(0, faces.Length).SelectMany(index =>
                         new uint[] { (uint)(index * 4), (uint)(index * 4 + 1), (uint)(index * 4 + 2),
                             (uint)(index * 4), (uint)(index * 4 + 2), (uint)(index * 4 + 3) }).ToArray());
                 
-                if (groups.Length != 1)
+                if (mesh != fullMesh)
                 {
                     created.Add(mesh);
                 }
                 
-                return new FaceBatch(mesh, group.Key.Texture, group.Key.Mode, group.Key.Cutoff);
+                return new FaceBatch(mesh, group.Key.Texture, group.Key.Mode, group.Key.Cutoff, group.Key.NoDraw);
             }).ToArray();
 
             ReleaseMeshes();
@@ -239,6 +242,7 @@ public class BrushBox : Object
             
             _meshSize = Size;
             _meshScale = Transform.Scale;
+            _meshEditor = Application.IsEditor;
             _meshTextureScale = TextureScale;
             _meshFacesVersion = _facesVersion;
             
@@ -348,18 +352,22 @@ public class BrushBox : Object
         {
             var brush = (BrushBox)Owner;
             brush.Prepare();
+            var originalShader = Shader;
+            var marker = Application.IsEditor && brush._faceBatches.Any(batch => batch.NoDraw)
+                ? NoDrawPreview.Resolve() : default;
             
             try
             {
                 foreach (var batch in brush._faceBatches)
                 {
                     Mesh = batch.Mesh;
-                    Texture = brush.ResolveTexture(batch.Texture);
-                    Color = brush.Color;
-                    Lit = brush.Lit;
-                    ShaderAsset = brush.ShaderAsset;
+                    Texture = batch.NoDraw ? marker.Texture : brush.ResolveTexture(batch.Texture);
+                    Color = batch.NoDraw ? marker.Color : brush.Color;
+                    Lit = !batch.NoDraw && brush.Lit;
+                    Shader = batch.NoDraw ? null : originalShader;
+                    ShaderAsset = batch.NoDraw ? null : brush.ShaderAsset;
                     ShaderParameters.CopyFrom(brush.ShaderParameters);
-                    SurfaceMode = batch.SurfaceMode;
+                    SurfaceMode = batch.NoDraw ? SurfaceMode.Opaque : batch.SurfaceMode;
                     AlphaCutoff = batch.AlphaCutoff;
                     
                     base.Render(queue);
@@ -367,6 +375,10 @@ public class BrushBox : Object
             }
             finally
             {
+                Shader = originalShader;
+                ShaderAsset = brush.ShaderAsset;
+                Lit = brush.Lit;
+                Color = brush.Color;
                 Mesh = brush._mesh;
             }
         }
