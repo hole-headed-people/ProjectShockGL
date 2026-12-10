@@ -1432,6 +1432,7 @@ public static class UIEditor
                 
                 data.Atlas = Resource("Atlas", data.Atlas);
                 data.Region = Resource("Region", data.Region);
+                DrawImageShader(data);
                 
                 EnumField(data, "DrawMode", "Simple\0Sliced\0Tiled\0");
                 
@@ -1530,6 +1531,91 @@ public static class UIEditor
         DrawEditableProperties(data);
     }
 
+    private static void DrawImageShader(WidgetData data)
+    {
+        ImGui.Separator();
+        var previous = data.ShaderAsset;
+        data.ShaderAsset = Resource("ShaderAsset", data.ShaderAsset);
+        if (previous != data.ShaderAsset) data.ShaderParameters.Clear();
+        if (data.ShaderAsset == null) return;
+        try
+        {
+            var asset = Content.LoadShaderAsset(data.ShaderAsset);
+            if (asset.Surface != ProjectShockGL.Core.ShaderSurface.Unlit)
+            {
+                ImGui.TextWrapped("Image requires Surface = Unlit. Fog is disabled for UI.");
+                return;
+            }
+            ImGui.TextWrapped("Unlit / no fog. Image Color multiplies the shader result. Enable an override to change a default.");
+            if (data.ShaderParameters.Count > 0 && ImGui.SmallButton("Reset shader overrides"))
+            {
+                data.ShaderParameters.Clear();
+                Changed();
+            }
+            foreach (var (name, declaration) in asset.Parameters)
+            {
+                ImGui.PushID("Shader/" + name);
+                try
+                {
+                    var overridden = data.ShaderParameters.TryGetValue(name, out var raw);
+                    if (ImGui.Checkbox(name + " (" + declaration.Type + ")", ref overridden))
+                    {
+                        if (overridden) data.ShaderParameters[name] = declaration.DefaultValue!;
+                        else data.ShaderParameters.Remove(name);
+                        raw = declaration.DefaultValue;
+                        Changed();
+                    }
+                    var value = raw ?? declaration.DefaultValue;
+                    object? normalized = null;
+                    if (declaration.Type != ProjectShockGL.Core.ShaderAssetParameterType.Texture)
+                        normalized = ShaderAssetBinding.ConvertParameters(asset,
+                            new Dictionary<string, object> { [name] = value! }).Values.Single().Value;
+                    ImGui.BeginDisabled(!overridden);
+                    try
+                    {
+                        object? edited = value;
+                        var changed = false;
+                        switch (declaration.Type)
+                        {
+                            case ProjectShockGL.Core.ShaderAssetParameterType.Bool:
+                                var flag = (int)normalized! != 0;
+                                changed = ImGui.Checkbox("Value", ref flag); edited = flag; break;
+                            case ProjectShockGL.Core.ShaderAssetParameterType.Int:
+                                var integer = (int)normalized!;
+                                changed = ImGui.InputInt("Value", ref integer); edited = integer; break;
+                            case ProjectShockGL.Core.ShaderAssetParameterType.Float:
+                                var number = (float)normalized!;
+                                changed = ImGui.InputFloat("Value", ref number) && float.IsFinite(number); edited = number; break;
+                            case ProjectShockGL.Core.ShaderAssetParameterType.Vector2:
+                                var vector2 = (Vector2)normalized!;
+                                changed = ImGui.DragFloat2("Value", ref vector2, .01f) && float.IsFinite(vector2.X) && float.IsFinite(vector2.Y);
+                                edited = new JArray(vector2.X, vector2.Y); break;
+                            case ProjectShockGL.Core.ShaderAssetParameterType.Vector3:
+                                var vector3 = (Vector3)normalized!;
+                                changed = ImGui.DragFloat3("Value", ref vector3, .01f) && float.IsFinite(vector3.X) && float.IsFinite(vector3.Y) && float.IsFinite(vector3.Z);
+                                edited = new JArray(vector3.X, vector3.Y, vector3.Z); break;
+                            case ProjectShockGL.Core.ShaderAssetParameterType.Color:
+                                var color = (Vector4)normalized!;
+                                changed = ImGui.ColorEdit4("Value", ref color) && float.IsFinite(color.X) && float.IsFinite(color.Y) && float.IsFinite(color.Z) && float.IsFinite(color.W);
+                                edited = new JArray(color.X, color.Y, color.Z, color.W); break;
+                            case ProjectShockGL.Core.ShaderAssetParameterType.Texture:
+                                var texture = value is JValue j ? j.Value<string>() ?? "" : value as string ?? "";
+                                changed = ImGui.InputText("Texture", ref texture, 512, ImGuiInputTextFlags.NoUndoRedo);
+                                edited = texture; break;
+                        }
+                        if (changed)
+                        {
+                            data.ShaderParameters[name] = edited!;
+                            Changed();
+                        }
+                    }
+                    finally { ImGui.EndDisabled(); }
+                }
+                finally { ImGui.PopID(); }
+            }
+        }
+        catch (Exception error) { ImGui.TextWrapped(error.GetBaseException().Message); }
+    }
     private static void DrawEditableProperties(WidgetData data)
     {
         var properties = WidgetData.GetAdditionalEditableProperties(data.GetWidgetType()).ToArray();

@@ -1,11 +1,21 @@
 namespace ProjectShockGLEditor;
 
+public enum ShaderDocumentKind { Shader, FunctionLibrary }
+
 public sealed class ShaderAssetDocument
 {
     public const int MaximumLength = 262143;
 
     private string _text = DefaultSource;
     private string _saved = DefaultSource;
+
+    private Guid _unsavedLibraryId = Guid.NewGuid();
+    public ShaderDocumentKind Kind { get; private set; }
+    public bool IsFunctionLibrary => Kind == ShaderDocumentKind.FunctionLibrary;
+    public string Extension => IsFunctionLibrary ? ".shaderfunctions" : ".shader";
+    public string SourceName => FilePath ?? (IsFunctionLibrary
+        ? Path.Combine(DirectoryPath, "New-" + _unsavedLibraryId.ToString("N") + Extension)
+        : "New.shader");
 
     public string DirectoryPath { get; }
     public string? FilePath { get; private set; }
@@ -31,30 +41,29 @@ public sealed class ShaderAssetDocument
                                         Parameters
                                             MainTexture: Texture
                                             Tint: Color = White
-                                            GlowColor: Color = Color(0.25, 1, 0.5, 1)
-                                            Strength: Float = 0.5
-                                            Power: Float = 3
 
                                         Functions
-                                            GetGlow(normal: Vector3, view: Vector3): Vector3
-                                            {
-                                                edge: Float = Fresnel(normal, view, Power)
-                                                intensity: Float = edge * Strength
-                                                glow: Vector3 = RGB(GlowColor) * intensity
-
-                                                return glow
-                                            }
 
                                         Outputs
                                             BaseColor = Sample(MainTexture, UV) * Tint
-                                            Emission = GetGlow(WorldNormal, ViewDirection)
                                         """;
+
+    public const string DefaultLibrarySource = """
+Functions
+    MyFunction(value: Float): Float
+    {
+        return value
+    }
+""";
 
     public ShaderAssetDocument(string directoryPath) => DirectoryPath = Path.GetFullPath(directoryPath);
 
-    public void New()
+    public void New(ShaderDocumentKind kind = ShaderDocumentKind.Shader)
     {
-        _text = _saved = DefaultSource;
+        if (!Enum.IsDefined(kind)) throw new ArgumentOutOfRangeException(nameof(kind));
+        Kind = kind;
+        _unsavedLibraryId = Guid.NewGuid();
+        _text = _saved = IsFunctionLibrary ? DefaultLibrarySource : DefaultSource;
         
         FilePath = null;
     }
@@ -64,7 +73,7 @@ public sealed class ShaderAssetDocument
         _text = _saved;
     }
 
-    private string CheckedPath(string path)
+    private string CheckedPath(string path, string? requiredExtension = null)
     {
         path = Path.GetFullPath(path);
         
@@ -72,9 +81,12 @@ public sealed class ShaderAssetDocument
 
         if (Path.IsPathRooted(relative) || relative == ".." || relative.StartsWith("../") ||
             relative.StartsWith(@"..\") ||
-            !Path.GetExtension(path).Equals(".shader", StringComparison.OrdinalIgnoreCase))
+            !(requiredExtension != null
+                ? Path.GetExtension(path).Equals(requiredExtension, StringComparison.OrdinalIgnoreCase)
+                : Path.GetExtension(path).Equals(".shader", StringComparison.OrdinalIgnoreCase) ||
+                  Path.GetExtension(path).Equals(".shaderfunctions", StringComparison.OrdinalIgnoreCase)))
         {
-            throw new InvalidDataException("Choose a .shader file inside Content/Shaders.");
+            throw new InvalidDataException("Choose " + (requiredExtension ?? ".shader or .shaderfunctions") + " inside Content/Shaders.");
         }
         
         return path;
@@ -88,6 +100,7 @@ public sealed class ShaderAssetDocument
         var text = File.ReadAllText(path);
         
         Text = text;
+        Kind = Path.GetExtension(path).Equals(".shaderfunctions", StringComparison.OrdinalIgnoreCase) ? ShaderDocumentKind.FunctionLibrary : ShaderDocumentKind.Shader;
         FilePath = path;
         
         _saved = text;
@@ -95,7 +108,7 @@ public sealed class ShaderAssetDocument
 
     public void Save(string path)
     {
-        path = CheckedPath(path);
+        path = CheckedPath(path, Extension);
         
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         

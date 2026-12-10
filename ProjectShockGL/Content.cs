@@ -30,6 +30,7 @@ public static class Content
     private static readonly Dictionary<(string Name, int Size), Font> Fonts = new();
     private static readonly Dictionary<string, ShaderAsset> ShaderAssets = new();
     private static readonly Dictionary<(ShaderAsset Asset, bool Instanced), ShaderProgram> AssetPrograms = new();
+    private static readonly Dictionary<ShaderAsset, ShaderProgram> UIAssetPrograms = new();
     private static readonly Dictionary<string, Shader> Shaders = new();
     private static readonly Dictionary<(string Vertex, string Fragment), ShaderProgram> Programs = new();
     private static readonly Dictionary<string, Mesh> Meshes = new();
@@ -255,6 +256,10 @@ public static class Content
         }
     }
 
+    /// <summary>Reads a fresh snapshot for shader compilation. Existing GPU programs remain cached.</summary>
+    public static ShaderFunctionLibraries LoadShaderFunctionLibraries() =>
+        ShaderFunctionLibraries.LoadDirectory(System.IO.Path.Combine(Path, "Shaders"));
+
     public static ShaderAsset LoadShaderAsset(string name, bool reload = false)
     {
         DetailAsset.ValidateReference(name, "ShaderAsset");
@@ -271,7 +276,7 @@ public static class Content
         
         try
         {
-            var asset = ShaderAsset.Read(System.IO.Path.Combine(Path, "Shaders", name + ".shader"));
+            var asset = ShaderAsset.Read(System.IO.Path.Combine(Path, "Shaders", name + ".shader"), LoadShaderFunctionLibraries());
             
             ShaderAssets[name] = asset;
             return asset;
@@ -301,23 +306,38 @@ public static class Content
         return program;
     }
 
+    internal static ShaderProgram GetUIShaderAssetProgram(ShaderAsset asset)
+    {
+        if (asset.Surface != ShaderSurface.Unlit) throw new InvalidDataException("Image shaders require Surface = Unlit.");
+        if (UIAssetPrograms.TryGetValue(asset, out var cached) && cached.Handle != 0) return cached;
+        return UIAssetPrograms[asset] = CompileShaderAsset(asset, ui: true);
+    }
+
+    internal static string GetUIShaderAssetReference(ShaderAsset asset)
+    {
+        foreach (var pair in ShaderAssets)
+            if (ReferenceEquals(pair.Value, asset)) return pair.Key;
+        throw new InvalidDataException("UI ShaderAssets must be loaded through Content before capture.");
+    }
     // The caller owns this program; editor previews must not accumulate in the Content cache.
-    internal static ShaderProgram CompileShaderAsset(ShaderAsset asset, bool instanced = false)
+    internal static ShaderProgram CompileShaderAsset(ShaderAsset asset, bool instanced = false, ShaderFunctionLibraries? libraries = null, bool ui = false)
     {
         if (!_isInitialized) throw new InvalidOperationException("Initialize Content before compiling ShaderAsset.");
-        var snapshot = ShaderAsset.Parse(asset.ToSource());
+        libraries ??= LoadShaderFunctionLibraries();
+        var rebound = asset.WithLibraries(libraries);
+        var snapshot = ShaderAsset.Parse(rebound.ToSource(), asset.SourceName, libraries);
         
         var prefix = instanced ? "Instanced" : "";
         
         var sources = ShaderAssetGenerator.Generate(snapshot,
             File.ReadAllText(System.IO.Path.Combine(Path, "Shaders", prefix + snapshot.Surface + ".vert")),
-            File.ReadAllText(System.IO.Path.Combine(Path, "Shaders", snapshot.Surface + ".frag")), instanced);
+            File.ReadAllText(System.IO.Path.Combine(Path, "Shaders", snapshot.Surface + ".frag")), instanced, ui);
         
         using var vertex = new Shader(_gl, ShaderType.VertexShader, sources.VertexSource);
         using var fragment = new Shader(_gl, ShaderType.FragmentShader, sources.FragmentSource);
         
         var program = new ShaderProgram(_gl, vertex, fragment);
-        program.AssetBinding = new ShaderAssetBinding(snapshot, sources.ParameterUniforms);
+        program.AssetBinding = new ShaderAssetBinding(snapshot, sources.ParameterUniforms, ui);
         
         return program;
     }
@@ -1062,10 +1082,11 @@ public static class Content
         
         var resources = Fonts.Values.Cast<IDisposable>()
             .Concat(AudioClips.Values).Concat(TextureAtlases.Values)
-            .Concat(AssetPrograms.Values).Concat(Programs.Values).Concat(Shaders.Values).Concat(Textures.Values).Concat(Meshes.Values).ToList();
+            .Concat(UIAssetPrograms.Values).Concat(AssetPrograms.Values).Concat(Programs.Values).Concat(Shaders.Values).Concat(Textures.Values).Concat(Meshes.Values).ToList();
         
         Programs.Clear();
         AssetPrograms.Clear();
+        UIAssetPrograms.Clear();
         ShaderAssets.Clear();
 
         if (_whiteTexture != null)

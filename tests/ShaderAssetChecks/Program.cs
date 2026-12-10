@@ -351,6 +351,73 @@ foreach (var entry in ShaderBuiltinCatalog.Functions.Values)
         }
     }
 }
+// Shared libraries: recursive discovery, immutable snapshots, source diagnostics and isolated scopes.
+var libraryDirectory = Path.Combine(Path.GetTempPath(), "Shader libraries " + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(Path.Combine(libraryDirectory, "Nested"));
+try
+{
+    var commonPath = Path.Combine(libraryDirectory, "Surface.shaderfunctions");
+    var nestedPath = Path.Combine(libraryDirectory, "Nested", "Math.shaderfunctions");
+    File.WriteAllText(commonPath, "Functions\n SharedValue(value: Float): Float\n {\n return SharedTwice(value)\n }\n UnusedShared(): Float\n {\n return 0.0\n }\n");
+    File.WriteAllText(nestedPath, "Functions\n SharedTwice(value: Float): Float\n {\n return value * 2\n }\n");
+    var libraries = ShaderFunctionLibraries.LoadDirectory(libraryDirectory);
+    Check(libraries.FunctionNames.Count == 3);
+    const string sharedShader = "Surface = Unlit\nOutputs\n Emission = Vector3(SharedValue(0.25))";
+    var sharedAsset = ShaderAsset.Parse(sharedShader, "Shared.shader", libraries);
+    Check(sharedAsset.ParseExpressions()[ShaderAssetOutput.Emission].Type == ShaderAssetParameterType.Vector3);
+    var sharedText = sharedAsset.ToSource();
+    Check(!sharedText.Contains("SharedValue(value:") && !sharedText.Contains("SharedTwice(value:"));
+    Check(ShaderAsset.Parse(sharedText, libraries: libraries).Outputs.Count == 1);
+    var savedPath = Path.Combine(libraryDirectory, "Shared.shader");
+    sharedAsset.Write(savedPath);
+    Check(ShaderAsset.Read(savedPath, libraries).Outputs.Count == 1);
+
+    void SharedBad(string shader, string message, string? source = null, int? line = null, int? column = null)
+    {
+        try { ShaderAsset.Parse(shader, "Shared.shader", ShaderFunctionLibraries.LoadDirectory(libraryDirectory)); throw new Exception("Invalid shared function accepted"); }
+        catch (ShaderAssetException error)
+        {
+            Check(error.Message.Contains(message, StringComparison.Ordinal));
+            if (source != null) Check(error.Location.Source == source);
+            if (line != null) Check(error.Location.Line == line);
+            if (column != null) Check(error.Location.Column == column);
+        }
+    }
+
+    File.WriteAllText(nestedPath, "Functions\n SharedTwice(value: Float): Float\n {\n return Missing\n }\n");
+    Check(ShaderAsset.Parse(sharedShader, libraries: libraries).Outputs.Count == 1); // Old snapshot remains usable.
+    SharedBad(sharedShader, "Unknown name", nestedPath, 4, 9);
+    File.WriteAllText(nestedPath, "Functions\r\n SharedTwice(value: Float): Float\r\n {\r\n return value * 3\r\n }\r\n");
+    SharedBad("Surface = Unlit\nOutputs\n Alpha = SharedValue(true)", "does not accept", "Shared.shader", 3);
+    SharedBad("Surface = Unlit\nFunctions\n SharedValue(): Float\n {\n return 1.0\n }\nOutputs\n Alpha = SharedValue()", "Duplicate function");
+    File.WriteAllText(nestedPath, "Functions\n SharedTwice(value: Float): Float\n {\n return ScreenUV.x\n }\n");
+    SharedBad("Surface = Unlit\nOutputs\n VertexPosition = Vector3(SharedValue(0.5))", "only in pixel", "Shared.shader", 3);
+    File.WriteAllText(nestedPath, "Functions\n SharedTwice(value: Float): Float\n {\n return SharedValue(value)\n }\n");
+    SharedBad(sharedShader, "Recursive", commonPath, 4);
+    File.WriteAllText(nestedPath, "Functions\n SharedTwice(value: Float): Float\n {\n return Strength\n }\n");
+    SharedBad("Surface = Unlit\nParameters\n Strength: Float = 1\nOutputs\n Alpha = SharedValue(0.5)", "Unknown name", nestedPath, 4);
+    File.WriteAllText(nestedPath, "Functions\n SharedTwice(Strength: Float): Float\n {\n return Strength * 2\n }\n");
+    Check(ShaderAsset.Parse("Surface = Unlit\nParameters\n Strength: Float = 1\nOutputs\n Alpha = SharedValue(Strength)",
+        libraries: ShaderFunctionLibraries.LoadDirectory(libraryDirectory)).Outputs.Count == 1);
+    File.WriteAllText(nestedPath, "Functions\n SharedTwice(value: Float): Float\n {\n return LocalOnly()\n }\n");
+    SharedBad("Surface = Unlit\nFunctions\n LocalOnly(): Float\n {\n return 1.0\n }\nOutputs\n Alpha = SharedValue(0.5)",
+        "cannot call shader-local", nestedPath, 4);
+
+    File.WriteAllText(nestedPath, "Functions\n SharedValue(): Float\n {\n return 1.0\n }\n");
+    try { ShaderFunctionLibraries.LoadDirectory(libraryDirectory); throw new Exception("Duplicate shared name accepted"); }
+    catch (ShaderAssetException error) { Check(error.Message.Contains("Duplicate")); Check(error.Message.Contains(commonPath)); Check(error.Message.Contains(nestedPath)); }
+    File.WriteAllText(nestedPath, "Functions\n Sin(value: Float): Float\n {\n return value\n }\n");
+    try { ShaderFunctionLibraries.LoadDirectory(libraryDirectory); throw new Exception("Builtin override accepted"); }
+    catch (ShaderAssetException error) { Check(error.Message.Contains("built-in")); Check(error.Location.Source == nestedPath); }
+    File.WriteAllText(nestedPath, "Surface = Lit\nFunctions\n");
+    try { ShaderFunctionLibraries.LoadDirectory(libraryDirectory); throw new Exception("Library header accepted"); }
+    catch (ShaderAssetException error) { Check(error.Message.Contains("only a Functions")); Check(error.Location.Source == nestedPath); }
+    File.WriteAllText(nestedPath, "Functions\nParameters\n Strength: Float = 1\n");
+    try { ShaderFunctionLibraries.LoadDirectory(libraryDirectory); throw new Exception("Library parameter section accepted"); }
+    catch (ShaderAssetException error) { Check(error.Message.Contains("Only Functions")); Check(error.Location.Line == 2); }
+    Check(ShaderFunctionLibraries.LoadDirectory(Path.Combine(libraryDirectory, "Missing")).FunctionNames.Count == 0);
+}
+finally { Directory.Delete(libraryDirectory, recursive: true); }
 var directory = Path.Combine(Path.GetTempPath(), "Shader asset checks " + Guid.NewGuid());
 Directory.CreateDirectory(directory);
 try

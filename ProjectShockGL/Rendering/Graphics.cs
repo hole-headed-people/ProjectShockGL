@@ -12,7 +12,9 @@ public enum Plane
 public class Graphics
 { 
     private Camera _camera = null!;
+    
     private Vector2 _uiSize;
+    
     private float[] _textVertices = [];
     
     private Renderer Renderer { get; }
@@ -242,6 +244,7 @@ public class Graphics
     internal void ClipUI(Vector2 position, Vector2 size)
     {
         var max = position + size;
+        
         UIClip = UIClip is { } parent
             ? (Vector2.Max(position, parent.Min), Vector2.Min(max, parent.Max))
             : (position, max);
@@ -263,48 +266,77 @@ public class Graphics
     {
         var clipMin = Vector2.Zero;
         var clipMax = _uiSize;
+        
         if (UIClip is { } parent)
         {
             clipMin = Vector2.Max(clipMin, parent.Min);
             clipMax = Vector2.Min(clipMax, parent.Max);
         }
+        
         if (clipToRect)
         {
             clipMin = Vector2.Max(clipMin, origin);
             clipMax = Vector2.Min(clipMax, origin + size);
         }
-        if (clipMax.X <= clipMin.X || clipMax.Y <= clipMin.Y) return;
+
+        if (clipMax.X <= clipMin.X || clipMax.Y <= clipMin.Y)
+        {
+            return;
+        }
 
         var range = layout.LineIndex.VisibleGlyphs(clipMin.Y - origin.Y - verticalOffset,
             clipMax.Y - origin.Y - verticalOffset);
+        
         var used = 0;
+        
         for (var i = range.Start; i < range.End; i++)
         {
             var placed = layout.Glyphs[i];
+            
             var horizontal = horizontalAlignment switch
             {
                 UI.HorizontalAlignment.Center => (size.X - layout.LineWidths[placed.Line]) * .5f,
                 UI.HorizontalAlignment.Right => size.X - layout.LineWidths[placed.Line],
                 _ => 0
             };
+            
             var position = origin + placed.Position + new Vector2(horizontal, verticalOffset);
+            
             var glyphSize = placed.Glyph.Size;
+            
             var min = Vector2.Max(position, clipMin);
             var max = Vector2.Min(position + glyphSize, clipMax);
-            if (max.X <= min.X || max.Y <= min.Y) continue;
+
+            if (max.X <= min.X || max.Y <= min.Y)
+            {
+                continue;
+            }
+            
             var from = (min - position) / glyphSize;
             var to = (max - position) / glyphSize;
+            
             var uv = placed.Glyph.UvRect;
+            
             var uvMin = new Vector2(uv.X, uv.Y) + new Vector2(uv.Z, uv.W) * from;
             var uvMax = new Vector2(uv.X, uv.Y) + new Vector2(uv.Z, uv.W) * to;
+
             if (_textVertices.Length - used < 32)
+            {
                 Array.Resize(ref _textVertices, Math.Max(128, checked(_textVertices.Length * 2)));
+            }
+            
             Vertex(min.X, max.Y, uvMin.X, uvMax.Y);
             Vertex(max.X, max.Y, uvMax.X, uvMax.Y);
             Vertex(max.X, min.Y, uvMax.X, uvMin.Y);
             Vertex(min.X, min.Y, uvMin.X, uvMin.Y);
         }
-        if (used > 0) Renderer.DrawUIText(_textVertices.AsSpan(0, used), texture, color, filter);
+
+        if (used > 0)
+        {
+            Renderer.DrawUIText(_textVertices.AsSpan(0, used), texture, color, filter);
+        }
+
+        return;
 
         void Vertex(float x, float y, float u, float v)
         {
@@ -318,11 +350,12 @@ public class Graphics
             _textVertices[used++] = v;
         }
     }
-    public void DrawUIRect(Vector2 position, Vector2 size, Color color, Texture? texture = null)
+    
+    public void DrawUIRect(Vector2 position, Vector2 size, Color color, Texture? texture = null, ShaderProgram? shader = null, ShaderParameters? shaderParameters = null)
     {
-        if (UIClip.HasValue)
+        if (UIClip.HasValue || shader != null)
         {
-            DrawUIRegion(position, size, texture ?? Content.GetWhitePixel(), new Vector4(0, 0, 1, 1), color);
+            DrawUIRegion(position, size, texture ?? Content.GetWhitePixel(), new Vector4(0, 0, 1, 1), color, shader: shader, shaderParameters: shaderParameters);
             return;
         }
 
@@ -333,7 +366,7 @@ public class Graphics
     }
     
     public void DrawUIRegion(Vector2 position, Vector2 size, Texture texture, Vector4 uvRect, Color color,
-        Vector2? clipPosition = null, Vector2? clipSize = null)
+        Vector2? clipPosition = null, Vector2? clipSize = null, ShaderProgram? shader = null, ShaderParameters? shaderParameters = null)
     {
         if (size.X <= 0 || size.Y <= 0)
         {
@@ -350,6 +383,22 @@ public class Graphics
             clipSize = max - min;
         }
 
+        if (shader != null)
+        {
+            var min = Vector2.Max(Vector2.Zero, position);
+            var max = Vector2.Min(_uiSize, position + size);
+            if (clipPosition.HasValue && clipSize.HasValue)
+            {
+                min = Vector2.Max(min, clipPosition.Value);
+                max = Vector2.Min(max, clipPosition.Value + clipSize.Value);
+            }
+            if (max.X <= min.X || max.Y <= min.Y) return;
+            var uiModel = Matrix4x4.CreateScale(size.X, -size.Y, 1) *
+                Matrix4x4.CreateTranslation(new Vector3(position + size * .5f, 0));
+            Renderer.DrawUIShader(texture, uiModel, uvRect, color, shader,
+                shaderParameters ?? new ShaderParameters(), min, max, _uiSize);
+            return;
+        }
         if (clipPosition.HasValue && clipSize.HasValue)
         {
             var min = Vector2.Max(position, clipPosition.Value);

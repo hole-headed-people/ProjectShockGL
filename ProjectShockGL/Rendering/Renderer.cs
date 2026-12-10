@@ -62,6 +62,7 @@ public class Renderer : IDisposable
     private Matrix4x4 _frameView;
     
     private bool _isUI;
+    private Matrix4x4 _uiProjection;
     private bool _uiCullFace;
     private bool _uiDepthTest;
     
@@ -379,8 +380,11 @@ public class Renderer : IDisposable
         _gl.Disable(EnableCap.CullFace);
         _gl.Disable(EnableCap.DepthTest);
 
-        SetUnlitMatrices(Matrix4x4.CreateOrthographicOffCenter(0, size.X, size.Y, 0, -1, 1),
+        _uiProjection = Matrix4x4.CreateOrthographicOffCenter(0, size.X, size.Y, 0, -1, 1);
+        
+        SetUnlitMatrices(_uiProjection,
             Matrix4x4.Identity);
+        
         _gl.Uniform1(_unlitFogEnabled, 0);
     }
 
@@ -500,17 +504,28 @@ public class Renderer : IDisposable
 
     internal void DrawUIText(ReadOnlySpan<float> vertices, Texture texture, Color color, FontFilter filter)
     {
-        if (!_isUI) throw new InvalidOperationException("Text requires an active UI pass.");
+        if (!_isUI)
+        {
+            throw new InvalidOperationException("Text requires an active UI pass.");
+        }
+        
         var quads = vertices.Length / 32;
-        if (quads == 0) return;
+
+        if (quads == 0)
+        {
+            return;
+        }
+        
         if (_textMesh == null || quads > _textQuadCapacity)
         {
             var capacity = Math.Max(quads, Math.Max(32, checked(_textQuadCapacity * 2)));
             var indices = new uint[checked(capacity * 6)];
+            
             for (var i = 0; i < capacity; i++)
             {
                 var vertex = (uint)(i * 4);
                 var index = i * 6;
+                
                 indices[index] = vertex;
                 indices[index + 1] = vertex + 1;
                 indices[index + 2] = vertex + 2;
@@ -518,23 +533,33 @@ public class Renderer : IDisposable
                 indices[index + 4] = vertex + 2;
                 indices[index + 5] = vertex + 3;
             }
+            
             var mesh = new Mesh(_gl, new float[checked(capacity * 32)], indices);
+            
             _textMesh?.Dispose();
             _textMesh = mesh;
+            
             _textQuadCapacity = capacity;
         }
+        
         _textMesh.UpdateQuadVertices(vertices);
+        
         var activeTexture = _gl.GetInteger(GetPName.ActiveTexture);
         _gl.ActiveTexture(TextureUnit.Texture0);
+        
         var binding = _gl.GetInteger(GetPName.TextureBinding2D);
         _gl.BindTexture(TextureTarget.Texture2D, texture.Handle);
+        
         var minFilter = _gl.GetTexParameterI(GLEnum.Texture2D, GLEnum.TextureMinFilter);
         var magFilter = _gl.GetTexParameterI(GLEnum.Texture2D, GLEnum.TextureMagFilter);
+        
         try
         {
             var mode = filter == FontFilter.Nearest ? GLEnum.Nearest : GLEnum.Linear;
+           
             _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)mode);
             _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)mode);
+            
             DrawMesh(_textMesh, texture, Matrix4x4.Identity, color, backfaceCulling: false,
                 surfaceMode: SurfaceMode.Transparent);
         }
@@ -548,6 +573,7 @@ public class Renderer : IDisposable
             _gl.ActiveTexture((TextureUnit)activeTexture);
         }
     }
+    
     public void DrawMesh(Mesh mesh, Texture texture, Matrix4x4 model, Color color, bool lit = false, bool ignoreDepth = false,
         ShaderProgram? shader = null, ShaderParameters? shaderParameters = null, bool backfaceCulling = true,
         SurfaceMode surfaceMode = SurfaceMode.Cutout, float alphaCutoff = 0.5f, Texture? lightmap = null, Vector4? lightmapRect = null, bool dynamicAmbient = false, ParticleBlendMode particleBlendMode = ParticleBlendMode.Alpha)
@@ -582,7 +608,11 @@ public class Renderer : IDisposable
 
     internal void DrawInstances(InstancedMesh instances, Texture texture, Color color, bool lit, bool backfaceCulling, Texture? lightmap = null, ShaderProgram? customShader = null, ShaderParameters? parameters = null)
     {
-        if (ReferenceEquals(texture, ExcludedTexture)) return;
+        if (ReferenceEquals(texture, ExcludedTexture))
+        {
+            return;
+        }
+        
         if (_frameForceUnlit)
         {
             lit = false;
@@ -686,12 +716,18 @@ public class Renderer : IDisposable
                     _gl.Enable(EnableCap.Blend);
                     _gl.BlendEquation(BlendEquationModeEXT.FuncAdd);
                     if (particleBlendMode == ParticleBlendMode.Additive)
+                    {
                         _gl.BlendFuncSeparate(BlendingFactor.SrcAlpha, BlendingFactor.One, BlendingFactor.Zero, BlendingFactor.One);
+                    }
                     else if (particleBlendMode == ParticleBlendMode.Multiply)
+                    {
                         _gl.BlendFuncSeparate(BlendingFactor.DstColor, BlendingFactor.OneMinusSrcAlpha, BlendingFactor.Zero, BlendingFactor.One);
+                    }
                     else
+                    {
                         _gl.BlendFuncSeparate(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha,
                             BlendingFactor.One, BlendingFactor.OneMinusSrcAlpha);
+                    }
                 }
             }
             DrawMeshSurface(mesh, texture, model, color, lit, ignoreDepth, uvRect, shader, shaderParameters, surfaceMode, alphaCutoff, lightmap, lightmapRect, dynamicAmbient, ignoreFog);
@@ -741,7 +777,8 @@ public class Renderer : IDisposable
         {
             lit = false;
             ignoreDepth = true;
-            shader = null;
+            ignoreFog = true;
+            if (shader?.AssetBinding?.IsUI != true) shader = null;
         }
 
         var program = shader?.Handle ?? (lit ? _litProgram : _unlitProgram);
@@ -763,7 +800,11 @@ public class Renderer : IDisposable
         var ambient = !_frameEnvironmentEnabled ? Color.White :
             dynamicAmbient && Environment.DynamicAmbientColorEnabled ? Environment.DynamicAmbientColor : Environment.AmbientColor;
         var ambientLocation = shader?.Location("uAmbientColor") ?? (lit ? _litAmbientColor : -1);
-        if (ambientLocation >= 0) _gl.Uniform3(ambientLocation,ambient.R,ambient.G,ambient.B);
+
+        if (ambientLocation >= 0)
+        {
+            _gl.Uniform3(ambientLocation,ambient.R,ambient.G,ambient.B);
+        }
 
         using var bakedBinding = new LightmapDrawBinding(_gl, program, !_isUI && !_frameForceUnlit && lit ? lightmap : null,
             lightmapRect ?? new Vector4(1,1,0,0));
@@ -779,7 +820,11 @@ public class Renderer : IDisposable
         if (shader == null)
         {
             _gl.Uniform1(lit ? _litSurfaceMode : _unlitSurfaceMode, (int)(_isUI ? SurfaceMode.Transparent : surfaceMode));
-            if (lit) _gl.Uniform1(_litAlphaCutoff, surfaceMode == SurfaceMode.Cutout ? alphaCutoff : 0f);
+
+            if (lit)
+            {
+                _gl.Uniform1(_litAlphaCutoff, surfaceMode == SurfaceMode.Cutout ? alphaCutoff : 0f);
+            }
         }
         unsafe
         {
@@ -800,7 +845,12 @@ public class Renderer : IDisposable
         }
 
         var fogLocation = shader?.Location("uFogEnabled") ?? (lit ? _litFogEnabled : _unlitFogEnabled);
-        if (ignoreFog) _gl.Uniform1(fogLocation, 0);
+        
+        if (ignoreFog)
+        {
+            _gl.Uniform1(fogLocation, 0);
+        }
+        
         try
         {
             mesh.Draw();
@@ -819,10 +869,58 @@ public class Renderer : IDisposable
         }
     }
 
+    internal void DrawUIShader(Texture texture, Matrix4x4 model, Vector4 uv, Color color,
+        ShaderProgram shader, ShaderParameters parameters, Vector2 clipMin, Vector2 clipMax, Vector2 logicalSize)
+    {
+        Span<int> viewport = stackalloc int[4];
+        Span<int> previous = stackalloc int[4];
+        
+        _gl.GetInteger(GetPName.Viewport, viewport);
+        _gl.GetInteger(GetPName.ScissorBox, previous);
+        
+        var wasScissor = _gl.IsEnabled(EnableCap.ScissorTest);
+        
+        var scale = new Vector2(viewport[2], viewport[3]) / logicalSize;
+        
+        var left = viewport[0] + (int)Math.Ceiling(clipMin.X * scale.X - .5f);
+        var right = viewport[0] + (int)Math.Ceiling(clipMax.X * scale.X - .5f);
+        
+        var bottom = viewport[1] + viewport[3] - (int)Math.Ceiling(clipMax.Y * scale.Y - .5f);
+        var top = viewport[1] + viewport[3] - (int)Math.Ceiling(clipMin.Y * scale.Y - .5f);
+        
+        if (wasScissor)
+        {
+            left = Math.Max(left, previous[0]); bottom = Math.Max(bottom, previous[1]);
+            right = Math.Min(right, previous[0] + previous[2]); top = Math.Min(top, previous[1] + previous[3]);
+        }
+
+        if (right <= left || top <= bottom)
+        {
+            return;
+        }
+        
+        try
+        {
+            _gl.Enable(EnableCap.ScissorTest);
+            _gl.Scissor(left, bottom, (uint)(right - left), (uint)(top - bottom));
+            
+            DrawQuadMesh(texture, model, color, ignoreDepth: true, uvRect: uv,
+                shader: shader, shaderParameters: parameters, surfaceMode: SurfaceMode.Transparent, ignoreFog: true);
+        }
+        finally
+        {
+            _gl.Scissor(previous[0], previous[1], (uint)previous[2], (uint)previous[3]);
+
+            if (!wasScissor)
+            {
+                _gl.Disable(EnableCap.ScissorTest);
+            }
+        }
+    }
     private void SetCustomFrameUniforms(ShaderProgram shader, Vector4? uvRect, SurfaceMode surfaceMode = SurfaceMode.Cutout, float alphaCutoff = 0.5f)
     {
-        shader.Write("uProjection", _frameProjection);
-        shader.Write("uView", _frameView);
+        shader.Write("uProjection", _isUI ? _uiProjection : _frameProjection);
+        shader.Write("uView", _isUI ? Matrix4x4.Identity : _frameView);
         shader.Write("uTexture", 0);
         shader.Write("uTime", _frameTime);
         shader.Write("uUnscaledTime", _frameUnscaledTime);
@@ -833,6 +931,7 @@ public class Renderer : IDisposable
         shader.Write("uCameraForward", _frameCamera.Transform.Forward);
         shader.Write("uCameraRight", _frameCamera.Transform.Right);
         shader.Write("uCameraUp", _frameCamera.Transform.Up);
+        
         if (shader.Location("uScreenSize") >= 0 || shader.Location("uViewportOrigin") >= 0)
         {
             Span<int> viewport = stackalloc int[4];
@@ -840,6 +939,7 @@ public class Renderer : IDisposable
             shader.Write("uScreenSize", new Vector2(viewport[2], viewport[3]));
             shader.Write("uViewportOrigin", new Vector2(viewport[0], viewport[1]));
         }
+        
         shader.Write("uFogColor", new Vector3(Environment.FogColor.R, Environment.FogColor.G, Environment.FogColor.B));
         shader.Write("uFogNear", Environment.FogNear);
         shader.Write("uFogFar", Environment.FogFar);

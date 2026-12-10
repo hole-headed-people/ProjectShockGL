@@ -17,6 +17,7 @@
     <ItemGroup>
       <PackageReference Include="Silk.NET.OpenGL.Extensions.ImGui" Version="2.23.0" />
       <InternalsVisibleTo Include="EditorChecks" />
+      <InternalsVisibleTo Include="ShaderEditingChecks" />
     </ItemGroup>
 
     <ItemGroup>

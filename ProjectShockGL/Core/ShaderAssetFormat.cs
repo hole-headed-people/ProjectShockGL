@@ -32,7 +32,7 @@ internal static class ShaderAssetFormat
                name.Split('/').All(p => p.Length > 0 && p != "." && p != "..") && name != "None";
     }
 
-    internal static ShaderAsset Parse(string text, string source)
+    internal static ShaderAsset Parse(string text, string source, ShaderFunctionLibraries libraries)
     {
         ArgumentNullException.ThrowIfNull(text);
         
@@ -208,7 +208,7 @@ internal static class ShaderAssetFormat
         var asset = new ShaderAsset
         {
             Version = version, Surface = surfaceMode, Fog = fog, Parameters = parameters, Outputs = outputs,
-            SourceName = source, Functions = functions, FunctionSources = functionSources,
+            SourceName = source, Functions = functions, FunctionSources = functionSources, FunctionLibraries = libraries,
             ExpressionSources = sourceLines.ToDictionary(pair => pair.Key, pair => new ShaderExpressionSource(outputs[pair.Key], pair.Value.ToArray()))
         };
 
@@ -354,7 +354,7 @@ internal static class ShaderAssetFormat
         }
         
         // Ensure programmatically constructed source is representable by the same format.
-        _ = Parse(result.ToString(), "<serialized shader>");
+        _ = Parse(result.ToString(), "<serialized shader>", asset.FunctionLibraries);
         
         return result.ToString();
     }

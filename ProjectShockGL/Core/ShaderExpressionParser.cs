@@ -13,6 +13,7 @@ internal sealed class ShaderExpressionParser
     private readonly Func<int, ShaderSourceLocation> _location;
     
     private readonly ShaderFunctionCompiler? _functions;
+    private readonly bool _allowParameters;
     private readonly IReadOnlyDictionary<string, T>? _scope;
     
     private int _position;
@@ -24,9 +25,9 @@ internal sealed class ShaderExpressionParser
     
 
     internal ShaderExpressionParser(string text, ShaderAsset asset, ShaderAssetOutput output,
-        Func<int, ShaderSourceLocation> location, ShaderFunctionCompiler? functions = null, IReadOnlyDictionary<string, T>? scope = null)
+        Func<int, ShaderSourceLocation> location, ShaderFunctionCompiler? functions = null, IReadOnlyDictionary<string, T>? scope = null, bool allowParameters = true)
     {
-        _functions = functions; _scope = scope;
+        _functions = functions; _scope = scope; _allowParameters = allowParameters;
         _text = text; 
         _asset = asset; 
         
@@ -226,7 +227,7 @@ internal sealed class ShaderExpressionParser
             
             Expect(")");
             
-            if (_asset.Functions.ContainsKey(token.Text))
+            if (_functions?.Contains(token.Text) == true)
             {
                 var function = _functions!.Get(token.Text, _location(token.Offset));
                 if (!arguments.Select(a => a.Type).SequenceEqual(function.Arguments.Select(a => a.Type)))
@@ -248,7 +249,7 @@ internal sealed class ShaderExpressionParser
         if (_scope != null && _scope.TryGetValue(token.Text, out var localType))
             return new ShaderLocalExpression(token.Text, localType, _location(token.Offset));
 
-        if (_asset.Parameters.TryGetValue(token.Text, out var parameter))
+        if (_allowParameters && _asset.Parameters.TryGetValue(token.Text, out var parameter))
         {
             return new ShaderNameExpression(token.Text, true, parameter.Type, _location(token.Offset));
         }

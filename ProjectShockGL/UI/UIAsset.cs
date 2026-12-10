@@ -90,6 +90,8 @@ public sealed class WidgetData
     public bool FillCanvas { get; set; }
     public int SortOrder { get; set; }
     public JObject Properties { get; set; } = new();
+    public string? ShaderAsset { get; set; }
+    public Dictionary<string, object> ShaderParameters { get; set; } = new(StringComparer.Ordinal);
     public string? Texture { get; set; }
     public TextureFormat TextureFormat { get; set; }
     public string? Atlas { get; set; }
@@ -155,7 +157,7 @@ public sealed class WidgetData
         {
             "Id", "Name", "Rect", "Visible", "IsEnabled", "HitTestVisible", "FillCanvas",
             "Texture", "Region", "Font", "Text", "Body", "Canvas", "Parent", "Children",
-            "IsMouseOver", "IsDestroyed", "SortOrder"
+            "IsMouseOver", "IsDestroyed", "SortOrder", "ShaderAsset", "ShaderParameters"
         };
         
         reserved.UnionWith(PropertyNames(type));
@@ -207,6 +209,13 @@ public sealed class WidgetData
 
         if (widget is Image image)
         {
+            if (image.ShaderAsset != null)
+            {
+                data.ShaderAsset = Content.GetUIShaderAssetReference(image.ShaderAsset);
+                foreach (var (name, value) in image.ShaderParameters.Values)
+                    data.ShaderParameters[name] = value is Texture texture
+                        ? Content.GetUITextureReference(texture).Name : value;
+            }
             if (image.Region is { } region)
             {
                 (data.Atlas, data.Region) = Content.GetUIRegionReference(region);
@@ -300,6 +309,18 @@ public sealed class WidgetData
 
         if (widget is Image image)
         {
+            image.ShaderAsset = string.IsNullOrWhiteSpace(ShaderAsset) ? null : Content.LoadShaderAsset(ShaderAsset);
+            if (ShaderParameters == null) throw new InvalidDataException("Image ShaderParameters cannot be null.");
+            if (image.ShaderAsset == null && ShaderParameters.Count > 0)
+                throw new InvalidDataException("Image ShaderParameters require a ShaderAsset.");
+            if (image.ShaderAsset != null)
+            {
+                var values = ShaderParameters.Where(pair =>
+                    pair.Value != null && pair.Value is not JValue { Type: JTokenType.Null } &&
+                    pair.Value is not string { Length: 0 } && pair.Value is not JValue { Value: "" })
+                    .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+                image.ShaderParameters.CopyFrom(ShaderAssetBinding.ConvertParameters(image.ShaderAsset, values));
+            }
             image.Texture = Texture == null ? null : Content.LoadTexture(Texture, TextureFormat)
                 ?? throw new FileNotFoundException($"UI texture '{Texture}' was not found.");
             image.Region = Atlas == null ? null : (Content.LoadTextureAtlas(Atlas)

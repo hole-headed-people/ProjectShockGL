@@ -1,5 +1,6 @@
 using System.Numerics;
 using ProjectShockGL.Rendering;
+using ProjectShockGL.Core;
 
 namespace ProjectShockGL.UI;
 
@@ -11,6 +12,18 @@ public class Image : Widget
     private Vector4 _border;
     private float _borderScale = 1;
     private float _tileScale = 1;
+    private ShaderAsset? _shaderAsset;
+    public ShaderAsset? ShaderAsset
+    {
+        get => _shaderAsset;
+        set
+        {
+            if (value != null && value.Surface != ShaderSurface.Unlit)
+                throw new ArgumentException("Image shaders require Surface = Unlit.", nameof(value));
+            _shaderAsset = value;
+        }
+    }
+    public ShaderParameters ShaderParameters { get; } = new();
 
     public Color Color { get; set; } = Color.White;
     
@@ -70,6 +83,7 @@ public class Image : Widget
     {
         base.OnDraw(graphics);
 
+        var shader = ShaderAsset == null ? null : Content.GetUIShaderAssetProgram(ShaderAsset);
         var texture = Region?.Texture ?? Texture;
         var uv = Region?.UvRect ?? new Vector4(0, 0, 1, 1);
         
@@ -82,16 +96,16 @@ public class Image : Widget
                 : GetSlices(Rect.Size, sourceSize, uv);
             foreach (var part in parts)
             {
-                graphics.DrawUIRegion(Rect.AbsolutePosition + part.Position, part.Size, texture, part.Uv, Color);
+                graphics.DrawUIRegion(Rect.AbsolutePosition + part.Position, part.Size, texture, part.Uv, Color, shader: shader, shaderParameters: ShaderParameters);
             }
         }
         else if (Region is { } region)
         {
-            graphics.DrawUIRegion(Rect.AbsolutePosition, Rect.Size, region.Texture, region.UvRect, Color);
+            graphics.DrawUIRegion(Rect.AbsolutePosition, Rect.Size, region.Texture, region.UvRect, Color, shader: shader, shaderParameters: ShaderParameters);
         }
         else
         {
-            graphics.DrawUIRect(Rect.AbsolutePosition, Rect.Size, Color, Texture);
+            graphics.DrawUIRect(Rect.AbsolutePosition, Rect.Size, Color, Texture, shader, ShaderParameters);
         }
     }
 

@@ -42,6 +42,7 @@ public sealed record ShaderFogSettings(ShaderFogMode Mode = ShaderFogMode.On, st
 /// <summary>Editable surface description. Expressions are parsed and type-checked, but are not executed or compiled to GLSL.</summary>
 public sealed class ShaderAsset
 {
+    internal ShaderFunctionLibraries FunctionLibraries { get; init; } = ShaderFunctionLibraries.Empty;
     internal string SourceName { get; init; } = "<shader>";
     internal Dictionary<ShaderAssetOutput, ShaderExpressionSource> ExpressionSources { get; init; } = new();
 
@@ -58,14 +59,14 @@ public sealed class ShaderAsset
     public Dictionary<string, ShaderAssetParameter> Parameters { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<ShaderAssetOutput, string> Outputs { get; init; } = new();
 
-    public static ShaderAsset Parse(string text, string sourceName = "<shader>")
+    public static ShaderAsset Parse(string text, string sourceName = "<shader>", ShaderFunctionLibraries? libraries = null)
     {
-        return ShaderAssetFormat.Parse(text, sourceName);
+        return ShaderAssetFormat.Parse(text, sourceName, libraries ?? ShaderFunctionLibraries.Empty);
     }
 
-    public static ShaderAsset Read(string path)
+    public static ShaderAsset Read(string path, ShaderFunctionLibraries? libraries = null)
     {
-        return Parse(File.ReadAllText(path), path);
+        return Parse(File.ReadAllText(path), path, libraries);
     }
 
     public string ToSource()
@@ -112,9 +113,16 @@ public sealed class ShaderAsset
             }
         }
         
-        return new(new System.Collections.ObjectModel.ReadOnlyDictionary<ShaderAssetOutput, ShaderExpression>(result), functions.Functions);
+        return new(new System.Collections.ObjectModel.ReadOnlyDictionary<ShaderAssetOutput, ShaderExpression>(result), functions.ReferencedBy(result.Values));
     }
 
+    internal ShaderAsset WithLibraries(ShaderFunctionLibraries libraries) => new()
+    {
+        SourceName = SourceName, ExpressionSources = ExpressionSources, FunctionSources = FunctionSources,
+        Version = Version, Surface = Surface, Fog = Fog, Parameters = Parameters, Outputs = Outputs,
+        Functions = Functions, FunctionLibraries = libraries
+    };
+    
     public void Write(string path)
     {
         var text = ToSource();

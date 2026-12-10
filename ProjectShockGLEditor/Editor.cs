@@ -17,6 +17,7 @@ public static class Editor
                                                 ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoSavedSettings;
     
     private static ImGuiController _imGui = null!;
+    private static EditorClipboardBridge? _clipboard;
     private static IWindow _window = null!;
     private static Vector2 _windowSize;
     
@@ -72,6 +73,9 @@ public static class Editor
         _window = window;
         _windowSize = new Vector2(window.Size.X, window.Size.Y);
         _imGui = new ImGuiController(gl, window, input);
+        var keyboard = input.Keyboards.FirstOrDefault();
+        if (keyboard != null)
+            _clipboard = new EditorClipboardBridge(() => keyboard.ClipboardText, text => keyboard.ClipboardText = text);
         UIEditor.Initialize(gl);
     }
 
@@ -353,6 +357,8 @@ public static class Editor
         PostProcessingEditor.Dispose();
         ScenePlayLauncher.Dispose();
         UserSettingsEditor.Dispose();
+        _clipboard?.Dispose();
+        _clipboard = null;
         _imGui.Dispose();
     }
 

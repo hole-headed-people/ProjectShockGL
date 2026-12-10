@@ -2,4 +2,8 @@
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><AllowUnsafeBlocks>true</AllowUnsafeBlocks></PropertyGroup>
   <ItemGroup><ProjectReference Include="../../ProjectShockGL/ProjectShockGL.csproj" /></ItemGroup>
   <ItemGroup><None Include="../../StarterContent/Shaders/*" Link="Shaders/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" /></ItemGroup>
-<ItemGroup><None Include="../../docs/examples/Wind.shader" Link="Wind.shader" CopyToOutputDirectory="PreserveNewest" /></ItemGroup></Project>
+<ItemGroup><None Include="../../docs/examples/Wind.shader" Link="Wind.shader" CopyToOutputDirectory="PreserveNewest" /></ItemGroup><ItemGroup>
+  <None Include="../../docs/examples/LibraryGlow.shader" Link="ShaderLibraryExamples/LibraryGlow.shader" CopyToOutputDirectory="PreserveNewest" />
+  <None Include="../../docs/examples/Libraries/SurfaceMath.shaderfunctions" Link="ShaderLibraryExamples/Libraries/SurfaceMath.shaderfunctions" CopyToOutputDirectory="PreserveNewest" />
+</ItemGroup>
+<ItemGroup><None Include="../../docs/examples/UIPulse.shader" Link="UIPulse.shader" CopyToOutputDirectory="PreserveNewest" /></ItemGroup></Project>

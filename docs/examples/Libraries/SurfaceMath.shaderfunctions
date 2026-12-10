@@ -1,0 +1,15 @@
+// Copy into Content/Shaders or any subdirectory. Library settings are explicit arguments.
+Functions
+    GetEdge(normal: Vector3, view: Vector3, power: Float): Float
+    {
+        edge: Float = Fresnel(normal, view, power)
+
+        return edge
+    }
+
+    GetTopBlend(normal: Vector3): Float
+    {
+        facingUp: Float = normal.y
+
+        return Clamp(facingUp, 0, 1)
+    }

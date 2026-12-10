@@ -21,6 +21,9 @@ public static unsafe class ShaderEditor
     private static readonly Dictionary<int, Mesh> Meshes = [];
     
     private static string? _compiledText;
+    private static string? _compiledSource;
+    private static string[] _libraryFunctions = [];
+    private static bool IsCompiled => _error == null && _compiledText == Document.Text && _compiledSource == Document.SourceName;
     private static string? _error;
     
     private static ShaderSourceLocation? _errorLocation;
@@ -42,7 +45,7 @@ public static unsafe class ShaderEditor
     private static float _pitch = -.15f;
     private static float _distance = 3;
     
-    private static readonly ImGuiInputTextCallback TextCallback = CaptureCursor;
+    private static readonly ShaderSourceEditor SourceEditor = new();
     
     public static bool Open { get; private set; }
     public static bool IsDirty => _document?.IsDirty == true;
@@ -120,6 +123,7 @@ public static unsafe class ShaderEditor
         Close();
         
         _document = null;
+        SourceEditor.Reset("");
         _pending = null;
         
         _isAskUnsaved = false;
@@ -128,6 +132,7 @@ public static unsafe class ShaderEditor
         
         _errorLocation = null;
         _compiledText = null;
+        _compiledSource = null;
         
         _isNeedsCompile = true;
     }
@@ -156,6 +161,7 @@ public static unsafe class ShaderEditor
         Meshes.Clear();
         
         _compiledText = null;
+        _compiledSource = null;
         _isNeedsCompile = true;
     }
 
@@ -194,6 +200,7 @@ public static unsafe class ShaderEditor
 
     internal static bool Compile()
     {
+        if (Document.IsFunctionLibrary) return CompileLibrary();
         _isNeedsCompile = false;
         
         ShaderProgram? candidate = null;
@@ -203,9 +210,10 @@ public static unsafe class ShaderEditor
         
         try
         {
-            var asset = ShaderAsset.Parse(Document.Text, Document.FilePath ?? "New.shader");
+            var libraries = Content.LoadShaderFunctionLibraries();
+            var asset = ShaderAsset.Parse(Document.Text, Document.SourceName, libraries);
             
-            candidate = Content.CompileShaderAsset(asset);
+            candidate = Content.CompileShaderAsset(asset, libraries: libraries);
             EnsurePreview();
             
             _mesh!.Shader = candidate;
@@ -218,6 +226,7 @@ public static unsafe class ShaderEditor
             previous?.Dispose();
             
             _compiledText = Document.Text;
+            _compiledSource = Document.SourceName;
             
             _error = null;
             _errorLocation = null;
@@ -239,31 +248,63 @@ public static unsafe class ShaderEditor
         }
     }
 
+    private static bool CompileLibrary()
+    {
+        ReleasePreview();
+        _isNeedsCompile = false;
+        _libraryFunctions = [];
+        try
+        {
+            var libraries = ShaderFunctionLibraries.LoadDirectory(Document.DirectoryPath, Document.SourceName, Document.Text);
+            libraries.Validate();
+            _libraryFunctions = libraries.Definitions
+                .Where(entry => entry.Value.Source.SourceName == Document.SourceName)
+                .Select(entry => entry.Key).OrderBy(name => name, StringComparer.Ordinal).ToArray();
+            _compiledText = Document.Text;
+            _compiledSource = Document.SourceName;
+            _error = null;
+            _errorLocation = null;
+            return true;
+        }
+        catch (Exception error)
+        {
+            SetError(error);
+            return false;
+        }
+    }
+
+    private static void NewLibrary()
+    {
+        Document.New(ShaderDocumentKind.FunctionLibrary);
+        ResetDocumentView();
+    }
+
+    private static void ResetDocumentView()
+    {
+        ReleasePreview();
+        _libraryFunctions = [];
+        SourceEditor.Reset(Document.Text);
+        _lastCursor = -1;
+        _scrollToLine = 1;
+        Compile();
+    }
     private static void New()
     {
         Document.New();
-        
-        _lastCursor = -1;
-        _scrollToLine = 1;
-        
-        Compile();
+        ResetDocumentView();
     }
 
     private static void Load()
     {
         Directory.CreateDirectory(Document.DirectoryPath);
         
-        using var dialog = new NativeFileDialog().AddFilter("Shader Asset", "shader");
+        using var dialog = new NativeFileDialog().AddFilter("Shaders and Function Libraries", "shader,shaderfunctions");
         
         if (dialog.Open(out string? path, Document.DirectoryPath, "") == DialogResult.Okay &&
             !string.IsNullOrWhiteSpace(path))
         {
             Document.Open(path);
-            
-            _lastCursor = -1;
-            _scrollToLine = 1;
-            
-            Compile();
+            ResetDocumentView();
         }
     }
 
@@ -277,11 +318,11 @@ public static unsafe class ShaderEditor
             {
                 Directory.CreateDirectory(Document.DirectoryPath);
                 
-                using var dialog = new NativeFileDialog().SaveFile().AddFilter("Shader Asset", "shader");
+                using var dialog = new NativeFileDialog().SaveFile().AddFilter(Document.IsFunctionLibrary ? "Function Library" : "Shader Asset", Document.Extension[1..]);
                 
                 var name = Document.FilePath == null
-                    ? "Shader.shader"
-                    : Path.GetFileNameWithoutExtension(Document.FilePath) + " Copy.shader";
+                    ? (Document.IsFunctionLibrary ? "Functions.shaderfunctions" : "Shader.shader")
+                    : Path.GetFileNameWithoutExtension(Document.FilePath) + " Copy" + Document.Extension;
 
                 if (dialog.Open(out path, Document.DirectoryPath, name) != DialogResult.Okay ||
                     string.IsNullOrWhiteSpace(path))
@@ -291,7 +332,7 @@ public static unsafe class ShaderEditor
 
                 if (!Path.HasExtension(path))
                 {
-                    path += ".shader";
+                    path += Document.Extension;
                 }
             }
 
@@ -320,7 +361,7 @@ public static unsafe class ShaderEditor
         
         var visible =
             ImGui.Begin(
-                $"Shader Editor — {(Document.FilePath == null ? "New" : Path.GetFileName(Document.FilePath))}{(IsDirty ? " *" : "")}###Shader Editor",
+                $"Shader Editor — {(Document.FilePath == null ? (Document.IsFunctionLibrary ? "New Function Library" : "New Shader") : Path.GetFileName(Document.FilePath))}{(IsDirty ? " *" : "")}###Shader Editor",
                 ref open);
 
         if (!open)
@@ -335,6 +376,12 @@ public static unsafe class ShaderEditor
                 Request(New);
             }
             
+            ImGui.SameLine();
+
+            if (ImGui.Button("New Library"))
+            {
+                Request(NewLibrary);
+            }
             ImGui.SameLine();
 
             if (ImGui.Button("Open"))
@@ -368,9 +415,9 @@ public static unsafe class ShaderEditor
             if (ImGui.Button("Reference")) _showReference = !_showReference;
             ImGui.SameLine();
 
-            ImGui.TextUnformatted(_compiledText == Document.Text
+            ImGui.TextUnformatted(IsCompiled
                 ? "Compiled"
-                : "Source changed — Compile to update preview");
+                : (Document.IsFunctionLibrary ? "Compile to validate library" : "Source changed — Compile to update preview"));
 
             if (_isNeedsCompile)
             {
@@ -387,7 +434,8 @@ public static unsafe class ShaderEditor
             ImGui.SameLine();
             
             ImGui.BeginChild("Shader preview panel", new Vector2(0, height));
-            DrawPreview();
+            if (Document.IsFunctionLibrary) DrawLibraryResult();
+            else DrawPreview();
             ImGui.EndChild();
             
             ImGui.Separator();
@@ -398,9 +446,14 @@ public static unsafe class ShaderEditor
             {
                 if (_errorLocation is { } location)
                 {
-                    if (ImGui.SmallButton($"Line {location.Line}, column {location.Column}"))
+                    if (location.Source == (Document.SourceName))
                     {
-                        _scrollToLine = location.Line;
+                        if (ImGui.SmallButton($"Line {location.Line}, column {location.Column}"))
+                            _scrollToLine = location.Line;
+                    }
+                    else
+                    {
+                        ImGui.TextWrapped($"{location.Source}: line {location.Line}, column {location.Column}");
                     }
                 }
 
@@ -413,7 +466,9 @@ public static unsafe class ShaderEditor
             }
             else
             {
-                ImGui.TextUnformatted("No errors. Save preserves source text; Compile updates preview.");
+                ImGui.TextUnformatted(Document.IsFunctionLibrary
+                    ? "Save preserves source text; Compile validates the library without saving."
+                    : "No errors. Save preserves source text; Compile updates preview.");
             }
 
             ImGui.EndChild();
@@ -422,21 +477,6 @@ public static unsafe class ShaderEditor
         ImGui.End();
         if (Open) ShaderReference.Draw(ref _showReference);
         DrawUnsaved();
-    }
-
-    private static unsafe int CaptureCursor(ImGuiInputTextCallbackData* data)
-    {
-        _cursorLine = 0;
-        
-        for (var i = 0; i < data->CursorPos; i++)
-        {
-            if (data->Buf[i] == '\n')
-            {
-                _cursorLine++;
-            }
-        }
-        
-        return 0;
     }
 
     private static void DrawSource()
@@ -465,10 +505,9 @@ public static unsafe class ShaderEditor
         var contentHeight = Math.Max(available.Y - 4,
             lineCount * lineHeight + ImGui.GetStyle().FramePadding.Y * 2 + lineHeight);
         
-        var changed = ImGui.InputTextMultiline("##Shader source", ref source, ShaderAssetDocument.MaximumLength + 1,
-            new Vector2(Math.Max(80, available.X - gutter - 18), contentHeight),
-            ImGuiInputTextFlags.AllowTabInput | ImGuiInputTextFlags.CallbackAlways, TextCallback);
-
+        var changed = SourceEditor.Draw(ref source,
+            new Vector2(Math.Max(80, available.X - gutter - 18), contentHeight));
+        _cursorLine = SourceEditor.CursorLine;
         if (changed)
         {
             Document.Text = source;
@@ -525,6 +564,20 @@ public static unsafe class ShaderEditor
             _target!.Capture(_world!, _camera!);
         }
         finally { ProjectShockGL.Environment.Apply(environment); }
+    }
+    private static void DrawLibraryResult()
+    {
+        ImGui.TextUnformatted("Function Library");
+        ImGui.Separator();
+        ImGui.TextWrapped("Compile checks types, calls, Vertex / Pixel availability and recursion against all libraries in Content/Shaders.");
+        ImGui.TextWrapped("A library has no surface outputs, so it has no mesh preview.");
+        if (IsCompiled)
+        {
+            ImGui.TextUnformatted($"Validated functions in this file: {_libraryFunctions.Length}");
+            foreach (var name in _libraryFunctions) ImGui.BulletText(name);
+        }
+        if (Document.FilePath == null || IsDirty)
+            ImGui.TextWrapped("Unsaved source is used only for this check. Save the library to make it available to other shaders.");
     }
     private static void DrawPreview()
     {
@@ -674,7 +727,7 @@ public static unsafe class ShaderEditor
             return;
         }
         
-        ImGui.TextUnformatted("Save changes to this shader asset?");
+        ImGui.TextUnformatted(Document.IsFunctionLibrary ? "Save changes to this function library?" : "Save changes to this shader asset?");
 
         if (ImGui.Button("Save") && Save())
         {

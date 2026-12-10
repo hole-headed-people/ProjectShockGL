@@ -7,14 +7,16 @@ namespace ProjectShockGL.Rendering;
 internal sealed class ShaderAssetBinding
 {
     private readonly ShaderAsset _asset;
+    internal bool IsUI { get; }
     private int _textureLimit = -1;
     private readonly Dictionary<string,Texture> _textures = new(StringComparer.Ordinal);
     private readonly IReadOnlyDictionary<string, string> _names;
 
 
-    internal ShaderAssetBinding(ShaderAsset asset, IReadOnlyDictionary<string, string> names)
+    internal ShaderAssetBinding(ShaderAsset asset, IReadOnlyDictionary<string, string> names, bool ui = false)
     {
         _asset = asset;
+        IsUI = ui;
         _names = names;
     }
 
@@ -77,6 +79,9 @@ internal sealed class ShaderAssetBinding
             }
         }
     }
+
+    internal static ShaderParameters ConvertParameters(ShaderAsset asset, IReadOnlyDictionary<string, object> values) =>
+        new ShaderAssetBinding(asset, new Dictionary<string, string>()).Convert(values);
 
     internal ShaderParameters Convert(IReadOnlyDictionary<string, object> values)
     {

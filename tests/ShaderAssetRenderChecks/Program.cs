@@ -9,9 +9,9 @@ using Shader = ProjectShockGL.Rendering.Shader;
 var count = 0;
 void Check(bool value, string message) { if (!value) throw new Exception(message); count++; }
 string Template(string name) => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Shaders", name));
-ShaderAssetSources Generate(string text)
+ShaderAssetSources Generate(string text, ShaderFunctionLibraries? libraries = null)
 {
-    var asset = ShaderAsset.Parse(text, "Render.shader");
+    var asset = ShaderAsset.Parse(text, "Render.shader", libraries);
     return ShaderAssetGenerator.Generate(asset, Template(asset.Surface + ".vert"), Template(asset.Surface + ".frag"));
 }
 var options=WindowOptions.Default;
@@ -20,6 +20,28 @@ options.API=new GraphicsAPI(ContextAPI.OpenGL,ContextProfile.Core,ContextFlags.D
 using var window=Window.Create(options);window.Initialize();using var gl=window.CreateOpenGL();
 var vao=gl.GenVertexArray();var vbo=gl.GenBuffer();var fbo=gl.GenFramebuffer();var target=gl.GenTexture();var white=gl.GenTexture();
 var programs=new List<uint>();
+var sharedLibraryDirectory=Path.Combine(AppContext.BaseDirectory,"Shaders","ShaderLibraryChecks");
+Directory.CreateDirectory(Path.Combine(sharedLibraryDirectory,"Nested"));
+var sharedLibraryPath=Path.Combine(sharedLibraryDirectory,"Surface.shaderfunctions");
+var sharedMathPath=Path.Combine(sharedLibraryDirectory,"Nested","Math.shaderfunctions");
+const string sharedLibraryText="""
+Functions
+ SharedLibraryVector(value: Float): Vector3
+ {
+     doubled: Float = SharedLibraryTwice(value)
+     return Vector3(doubled * 0.5)
+ }
+ SharedLibraryMove(position: Vector3): Vector3
+ {
+     return position + WorldNormal * 0.01
+ }
+ SharedLibraryUnused(): Float
+ {
+     return 0.0
+ }
+""";
+File.WriteAllText(sharedLibraryPath,sharedLibraryText);
+File.WriteAllText(sharedMathPath,"Functions\n SharedLibraryTwice(value: Float): Float\n {\n return value * 2\n }\n");
 try
 {
  gl.BindFramebuffer(FramebufferTarget.Framebuffer,fbo);
@@ -109,6 +131,34 @@ Outputs
  var uvMemberSource=Generate("Surface = Unlit\nParameters\n Tex: Texture\nOutputs\n BaseColor = Vector3(UV.x, UV.y, Sample(Tex, UV).b)");
  Compile(uvMemberSource.VertexSource,uvMemberSource.FragmentSource);
  Pixel(Draw(),.5f,.5f,1,1);
+ // Libraries share the existing GLSL generator, support both stages/instancing, and emit only dependencies.
+ var sharedLibraries=ShaderFunctionLibraries.LoadDirectory(Path.Combine(AppContext.BaseDirectory,"Shaders"));
+ foreach(var librarySurface in new[]{ShaderSurface.Lit,ShaderSurface.Unlit})
+ {
+  var libraryText=$$"""
+Surface = {{librarySurface}}
+Fog = Off
+Outputs
+ BaseColor = Vector3(0)
+ Emission = SharedLibraryVector(0.25)
+ VertexPosition = SharedLibraryMove(LocalPosition)
+""";
+  var sharedSources=Generate(libraryText,sharedLibraries);
+  Compile(sharedSources.VertexSource,sharedSources.FragmentSource);
+  Pixel(Draw(),.25f,.25f,.25f,1);
+  var instanceAsset=ShaderAsset.Parse(libraryText,libraries:sharedLibraries);
+  var sharedInstances=ShaderAssetGenerator.Generate(instanceAsset,Template("Instanced"+librarySurface+".vert"),Template(librarySurface+".frag"),true);
+  Compile(sharedInstances.VertexSource,sharedInstances.FragmentSource);
+  Check(!Generate("Surface = Unlit",sharedLibraries).FragmentSource.Contains("saFunction"),"Unused library functions were emitted");
+ }
+ var libraryExampleDirectory=Path.Combine(AppContext.BaseDirectory,"ShaderLibraryExamples");
+ var libraryExample=Generate(File.ReadAllText(Path.Combine(libraryExampleDirectory,"LibraryGlow.shader")),
+     ShaderFunctionLibraries.LoadDirectory(libraryExampleDirectory));
+ Compile(libraryExample.VertexSource,libraryExample.FragmentSource);
+ var uiExample=ShaderAsset.Read(Path.Combine(AppContext.BaseDirectory,"UIPulse.shader"));
+ var uiExampleSources=ShaderAssetGenerator.Generate(uiExample,Template("Unlit.vert"),Template("Unlit.frag"),ui:true);
+ Compile(uiExampleSources.VertexSource,uiExampleSources.FragmentSource);
+ Pixel(Draw(),.75f,.75f,.75f,1);
  // Typed user functions are actual GLSL functions, with locals, forward calls and per-pass data.
  foreach (var functionSurface in new[] { ShaderSurface.Lit, ShaderSurface.Unlit })
  {
@@ -386,7 +436,7 @@ Outputs
    Pixel(Uniform("uCameraPos",3),0,0,2);Pixel(Uniform("uScreenSize",2),32,32);
    mainGraphics.EndDraw();
    var shaderPath=Path.Combine(AppContext.BaseDirectory,"Shaders","Integration.shader");
-   File.WriteAllText(shaderPath,"Surface = Unlit\nFog = Off\nParameters\n MainTexture: Texture\n Tint: Color = Color(.2,.3,.4,1)\n Strength: Float = .1\nFunctions\n GetGlow(): Vector3\n {\n     glow: Vector3 = Vector3(Strength)\n     return glow\n }\n Move(): Vector3\n {\n     return LocalPosition + WorldNormal * .01\n }\nOutputs\n BaseColor = Sample(MainTexture, UV) * Tint\n Emission = GetGlow()\n VertexPosition = Move()");
+   File.WriteAllText(shaderPath,"Surface = Unlit\nFog = Off\nParameters\n MainTexture: Texture\n Tint: Color = Color(.2,.3,.4,1)\n Strength: Float = .1\nFunctions\n GetGlow(): Vector3\n {\n     glow: Vector3 = SharedLibraryVector(Strength)\n     return glow\n }\n Move(): Vector3\n {\n     return SharedLibraryMove(LocalPosition)\n }\nOutputs\n BaseColor = Sample(MainTexture, UV) * Tint\n Emission = GetGlow()\n VertexPosition = Move()");
    var integrated=ProjectShockGL.Content.LoadShaderAsset("Integration");
    Check(ReferenceEquals(integrated,ProjectShockGL.Content.LoadShaderAsset("Integration.shader")),"ShaderAsset cache");
    mesh.ShaderAsset=integrated; // Must override the existing GLSL assignment without destroying it.
@@ -405,6 +455,10 @@ Outputs
    Captured(.3f,.4f,.5f,1);
    var getProgram=typeof(ProjectShockGL.Content).GetMethod("GetShaderAssetProgram",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!;
    var cachedProgram=(ShaderProgram)getProgram.Invoke(null,new object[]{integrated,false})!;
+   var getUIProgram=typeof(ProjectShockGL.Content).GetMethod("GetUIShaderAssetProgram",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!;
+   var uiProgram=(ShaderProgram)getUIProgram.Invoke(null,new object[]{integrated})!;
+   Check(!ReferenceEquals(uiProgram,cachedProgram),"UI and world variants must not share a program");
+   Check(ReferenceEquals(uiProgram,getUIProgram.Invoke(null,new object[]{integrated})),"UI program cache");
    mesh.ShaderParameters.Set("Strength",.25f);Captured(.45f,.55f,.65f,1);
    Check(ReferenceEquals(cachedProgram,getProgram.Invoke(null,new object[]{integrated,false})),"Parameter change recompiled program");
    mesh.ShaderParameters.Clear();Captured(.3f,.4f,.5f,1);
@@ -468,7 +522,8 @@ Outputs
   finally {world.Clear();ProjectShockGL.Time.ElapsedTime=savedTime;ProjectShockGL.Time.UnscaledElapsedTime=savedUnscaled;}
  }
  var cachedAssetPrograms=(System.Collections.IDictionary)typeof(ProjectShockGL.Content).GetField("AssetPrograms",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!.GetValue(null)!;
- var ownedPrograms=cachedAssetPrograms.Values.Cast<ShaderProgram>().ToArray();
+ var cachedUIPrograms=(System.Collections.IDictionary)typeof(ProjectShockGL.Content).GetField("UIAssetPrograms",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!.GetValue(null)!;
+ var ownedPrograms=cachedAssetPrograms.Values.Cast<ShaderProgram>().Concat(cachedUIPrograms.Values.Cast<ShaderProgram>()).ToArray();
  Check(ownedPrograms.Length>=3,"Expected regular and instanced programs");
  ProjectShockGL.Content.UnloadAll();
  Check(ownedPrograms.All(p=>p.Handle==0),"Content left generated programs alive");
@@ -477,6 +532,7 @@ Outputs
 }
 finally
 {
+ Directory.Delete(sharedLibraryDirectory,recursive:true);
  foreach(var program in programs)gl.DeleteProgram(program);
  gl.DeleteTexture(white);gl.DeleteTexture(target);gl.DeleteFramebuffer(fbo);gl.DeleteBuffer(vbo);gl.DeleteVertexArray(vao);
 }

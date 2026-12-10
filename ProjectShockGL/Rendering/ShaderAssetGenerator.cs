@@ -12,7 +12,7 @@ public sealed record ShaderAssetSources(string VertexSource, string FragmentSour
 public static class ShaderAssetGenerator
 {
     /// <summary>Supply the matching Lit or Unlit templates from Content/Shaders.</summary>
-    public static ShaderAssetSources Generate(ShaderAsset asset, string vertexTemplate, string fragmentTemplate, bool instanced = false)
+    public static ShaderAssetSources Generate(ShaderAsset asset, string vertexTemplate, string fragmentTemplate, bool instanced = false, bool ui = false)
     {
         ArgumentNullException.ThrowIfNull(asset);
         ArgumentNullException.ThrowIfNull(vertexTemplate);
@@ -26,6 +26,7 @@ public static class ShaderAssetGenerator
         }
         var program = asset.ParseProgram();
         var expressions = program.Outputs;
+        if (ui && (instanced || asset.Surface != ShaderSurface.Unlit)) throw new InvalidDataException("UI ShaderAsset must use Surface = Unlit without instancing.");
 
         var uniforms = asset.Parameters.Keys.Select((name, index) => (name, uniform: "saParameter" + index))
             .ToDictionary(pair => pair.name, pair => pair.uniform, StringComparer.Ordinal);
@@ -48,16 +49,17 @@ float saFresnel(vec3 n, vec3 v, float power) {
 }
 
 """;
-        var baseColor = expressions.TryGetValue(ShaderAssetOutput.BaseColor, out var color) ? emitter.Emit(color) : "texColor * uColor";
+        var baseColor = expressions.TryGetValue(ShaderAssetOutput.BaseColor, out var color) ? emitter.Emit(color) : ui ? "texColor" : "texColor * uColor";
 
         if (color?.Type == T.Vector3)
         {
-            baseColor = $"vec4({baseColor}, texColor.a * uColor.a)";
+            baseColor = $"vec4({baseColor}, {(ui ? "texColor.a" : "texColor.a * uColor.a")})";
         }
         
         var alpha = expressions.TryGetValue(ShaderAssetOutput.Alpha, out var alphaExpression)
             ? emitter.As(alphaExpression, T.Float) : "saColor.a";
         
+        if (ui) alpha = $"({alpha}) * uColor.a";
         var surface = """
     vec4 texColor = texture(uTexture, vTexCoord);
     vec3 saNormal = saNormalize(vNormal);
@@ -71,7 +73,7 @@ float saFresnel(vec3 n, vec3 v, float power) {
         fragment = ReplaceOnce(fragment, "/* SHADER_ASSET_DECLARATIONS */", declarations + emitter.FunctionDeclarations() +
             "in vec3 saLocalPosition;\nin vec3 saLocalNormalValue;\n" + (asset.Surface == ShaderSurface.Unlit ? "in vec3 vNormal;\n" : ""));
         
-        var fog = asset.Fog.Mode switch
+        var fog = ui ? " && false" : asset.Fog.Mode switch
         {
             ShaderFogMode.On => "",
             ShaderFogMode.Off => " && false",
@@ -90,7 +92,7 @@ float saFresnel(vec3 n, vec3 v, float power) {
         }
         else
         {
-            fragment = ReplaceOnce(fragment, "/* SHADER_ASSET_EMISSION */", "finalColor += " + emission + ";");
+            fragment = ReplaceOnce(fragment, "/* SHADER_ASSET_EMISSION */", ui ? "finalColor = (finalColor + " + emission + ") * uColor.rgb;" : "finalColor += " + emission + ";");
         }
         
         // Vertex expressions see original mesh coordinates. Fragment varyings carry the deformed surface.

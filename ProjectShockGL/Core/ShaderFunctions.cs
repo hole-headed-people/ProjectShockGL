@@ -8,12 +8,38 @@ internal sealed record ShaderFunctionValue(string Name, T Type, ShaderExpression
 internal sealed record ShaderFunctionDefinition(string Name, T ReturnType,
     IReadOnlyList<ShaderFunctionArgument> Arguments, IReadOnlyList<ShaderFunctionValue> Values,
     ShaderExpression Result, IReadOnlyList<string> Data, ShaderStage Stages);
-internal sealed record ShaderFunctionSource(string Text, int FirstLine);
+internal sealed record ShaderFunctionSource(string Text, int FirstLine, string? SourceName = null);
 internal sealed record ShaderParsedProgram(IReadOnlyDictionary<ShaderAssetOutput, ShaderExpression> Outputs,
     IReadOnlyDictionary<string, ShaderFunctionDefinition> Functions);
 
-internal sealed class ShaderFunctionCompiler(ShaderAsset asset)
+internal sealed class ShaderFunctionCompiler
 {
+    private readonly ShaderAsset asset;
+    private readonly Dictionary<string, ShaderFunctionLibraries.Entry> _definitions = new(StringComparer.Ordinal);
+
+    internal ShaderFunctionCompiler(ShaderAsset asset)
+    {
+        this.asset = asset;
+        foreach (var (name, text) in asset.Functions)
+        {
+            var origin = asset.FunctionSources.TryGetValue(name, out var source) && source.Text == text
+                ? source : new ShaderFunctionSource(text, 1);
+            _definitions.Add(name, new(text, origin with { SourceName = asset.SourceName }));
+        }
+        foreach (var (name, entry) in asset.FunctionLibraries.Definitions)
+        {
+            if (_definitions.TryGetValue(name, out var previous))
+                throw new ShaderAssetException(new(entry.Source.SourceName!, entry.Source.FirstLine, 1),
+                    $"Duplicate function '{name}' in '{previous.Source.SourceName}' and '{entry.Source.SourceName}'.");
+            if (asset.Parameters.ContainsKey(name))
+                throw new ShaderAssetException(new(entry.Source.SourceName!, entry.Source.FirstLine, 1),
+                    $"Library function '{name}' conflicts with a parameter in '{asset.SourceName}'.");
+            _definitions.Add(name, entry);
+        }
+    }
+
+    internal bool Contains(string name) => _definitions.ContainsKey(name);
+
     private readonly Dictionary<string, ShaderFunctionDefinition> _compiled = new(StringComparer.Ordinal);
     private readonly List<string> _stack = new();
     
@@ -21,12 +47,12 @@ internal sealed class ShaderFunctionCompiler(ShaderAsset asset)
 
     internal void ValidateAll()
     {
-        if (asset.Functions.Count > 128)
+        if (_definitions.Count > 128)
         {
             throw new ShaderAssetException(new(asset.SourceName, 1, 1), "Too many functions (maximum 128).");
         }
 
-        foreach (var name in asset.Functions.Keys)
+        foreach (var name in _definitions.Keys)
         {
             Get(name, new(asset.SourceName, 1, 1));
         }
@@ -34,6 +60,10 @@ internal sealed class ShaderFunctionCompiler(ShaderAsset asset)
 
     internal ShaderFunctionDefinition Get(string name, ShaderSourceLocation callLocation)
     {
+        if (_stack.Count > 0 && asset.FunctionLibraries.Definitions.ContainsKey(_stack[^1]) &&
+            !asset.FunctionLibraries.Definitions.ContainsKey(name))
+            throw new ShaderAssetException(callLocation,
+                $"Library function '{_stack[^1]}' cannot call shader-local function '{name}'. Pass its result as an argument instead.");
         if (_stack.Contains(name))
         {
             throw new ShaderAssetException(callLocation, "Recursive function call is not allowed: " +
@@ -50,7 +80,7 @@ internal sealed class ShaderFunctionCompiler(ShaderAsset asset)
             throw new ShaderAssetException(callLocation, "Function call chain is too deep (maximum 64).");
         }
 
-        if (!asset.Functions.TryGetValue(name, out var source))
+        if (!_definitions.TryGetValue(name, out var entry))
         {
             throw new ShaderAssetException(callLocation, $"Unknown function '{name}'.");
         }
@@ -59,7 +89,7 @@ internal sealed class ShaderFunctionCompiler(ShaderAsset asset)
 
         try
         {
-            return Compile(name, source);
+            return Compile(name, entry!);
         }
         finally
         {
@@ -67,19 +97,22 @@ internal sealed class ShaderFunctionCompiler(ShaderAsset asset)
         }
     }
 
-    private ShaderFunctionDefinition Compile(string name, string source)
+    private ShaderFunctionDefinition Compile(string name, ShaderFunctionLibraries.Entry entry)
     {
+        var source = entry.Text;
+        var sourceName = entry.Source.SourceName ?? asset.SourceName;
+        var library = asset.FunctionLibraries.Definitions.ContainsKey(name);
         if (source == null || source.Length > 65536)
         {
-            throw new ShaderAssetException(new(asset.SourceName, 1, 1), "Invalid function source (maximum 65536 characters).");
+            throw new ShaderAssetException(new(sourceName, 1, 1), "Invalid function source (maximum 65536 characters).");
         }
         
-        var firstLine = asset.FunctionSources.TryGetValue(name, out var origin) && origin.Text == source ? origin.FirstLine : 1;
+        var firstLine = entry.Source.FirstLine;
         
         ShaderSourceLocation Location(int offset)
         {
             var prefix = source[..Math.Min(offset, source.Length)];
-            return new(asset.SourceName, firstLine + prefix.Count(c => c == '\n'),
+            return new(sourceName, firstLine + prefix.Count(c => c == '\n'),
                 offset - prefix.LastIndexOf('\n'));
         }
 
@@ -212,7 +245,7 @@ internal sealed class ShaderFunctionCompiler(ShaderAsset asset)
             }
             
             var parser = new ShaderExpressionParser(expressionText, asset, ShaderAssetOutput.Emission,
-                delta => Location(expressionStart + delta), this, scope);
+                delta => Location(expressionStart + delta), this, scope, allowParameters: !library);
             
             var expression = parser.ParseValue();
             
@@ -285,7 +318,7 @@ internal sealed class ShaderFunctionCompiler(ShaderAsset asset)
             }
 
             if (value == "return" || ShaderBuiltinCatalog.Functions.ContainsKey(value) ||
-                asset.Parameters.ContainsKey(value) || asset.Functions.ContainsKey(value))
+                !library && asset.Parameters.ContainsKey(value) || Contains(value))
             {
                 Fail(offset, $"Name '{value}' conflicts with a parameter, function or reserved name.");
             }
@@ -345,6 +378,33 @@ internal sealed class ShaderFunctionCompiler(ShaderAsset asset)
         }
     }
     
+    internal IReadOnlyDictionary<string, ShaderFunctionDefinition> ReferencedBy(IEnumerable<ShaderExpression> roots)
+    {
+        var used = new HashSet<string>(StringComparer.Ordinal);
+        var pending = new Stack<ShaderExpression>(roots);
+        while (pending.TryPop(out var expression))
+        {
+            switch (expression)
+            {
+                case ShaderUserCallExpression call:
+                    foreach (var argument in call.Arguments) pending.Push(argument);
+                    if (used.Add(call.Function))
+                    {
+                        var function = _compiled[call.Function];
+                        pending.Push(function.Result);
+                        foreach (var value in function.Values) pending.Push(value.Expression);
+                    }
+                    break;
+                case ShaderCallExpression call:
+                    foreach (var argument in call.Arguments) pending.Push(argument);
+                    break;
+                case ShaderComponentExpression component: pending.Push(component.Operand); break;
+                case ShaderUnaryExpression unary: pending.Push(unary.Operand); break;
+                case ShaderBinaryExpression binary: pending.Push(binary.Left); pending.Push(binary.Right); break;
+            }
+        }
+        return _compiled.Where(pair => used.Contains(pair.Key)).ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+    }
     internal static Dictionary<string, string> ReadSection(string[] lines, ref int index, string source,
         Dictionary<string, ShaderFunctionSource> origins)
     {
