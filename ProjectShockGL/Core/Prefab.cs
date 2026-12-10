@@ -150,11 +150,14 @@ public static class Prefab
             Position = position ?? copy.Position, Rotation = rotation ?? copy.Rotation, Scale = state?.Scale ?? copy.Scale,
             IsActive = state?.IsActive ?? copy.IsActive, SimulatePhysics = copy.SimulatePhysics,
             RigidbodyMass = copy.RigidbodyMass,
+            RigidbodyAngularDamping = copy.RigidbodyAngularDamping,
+            RigidbodyConstraints = copy.RigidbodyConstraints,
             RenderSurfaces = copy.RenderSurfaces,
             BackfaceCulling = copy.BackfaceCulling,
             Layer = copy.Layer,
             CollidesWith = copy.CollidesWith,
             SurfaceType = copy.SurfaceType,
+            Friction = copy.Friction,
             Brush = copy.Brush, Properties = copy.Properties, Outputs = copy.Outputs
         };
         

@@ -1,4 +1,4 @@
-﻿using System.Numerics;
+using System.Numerics;
 
 namespace ProjectShockGL.Core;
 
@@ -55,6 +55,7 @@ public class BoxCollider : Collider
             BoxCollider box => IntersectsBox(box),
             SphereCollider sphere => sphere.IntersectsBox(this),
             CapsuleCollider capsule => capsule.IntersectsBox(this),
+            ConvexCollider convex => convex.Intersects(this),
             _ => false
         };
     }

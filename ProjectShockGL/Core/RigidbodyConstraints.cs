@@ -1,0 +1,16 @@
+namespace ProjectShockGL.Core;
+
+[Flags]
+public enum RigidbodyConstraints
+{
+    None = 0,
+    FreezePositionX = 1 << 0,
+    FreezePositionY = 1 << 1,
+    FreezePositionZ = 1 << 2,
+    FreezeRotationX = 1 << 3,
+    FreezeRotationY = 1 << 4,
+    FreezeRotationZ = 1 << 5,
+    FreezePosition = FreezePositionX | FreezePositionY | FreezePositionZ,
+    FreezeRotation = FreezeRotationX | FreezeRotationY | FreezeRotationZ,
+    FreezeAll = FreezePosition | FreezeRotation
+}

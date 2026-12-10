@@ -216,7 +216,7 @@ public static class LevelManager
 
     private static Object CreatePlacement(World world, Placeable? placeable, Guid? guid)
     {
-        if (placeable == null || (placeable.Type != PlaceableType.BrushBox && string.IsNullOrWhiteSpace(placeable.Path) && !(placeable.Type == PlaceableType.Entity && placeable.AssetId.HasValue)))
+        if (placeable == null || (placeable.Type is not PlaceableType.BrushBox && string.IsNullOrWhiteSpace(placeable.Path) && !(placeable.Type == PlaceableType.Entity && placeable.AssetId.HasValue)))
         {
             throw new InvalidDataException("A map object has no asset path.");
         }
@@ -279,6 +279,14 @@ public static class LevelManager
         {
             body.Mass = mass;
         }
+        if (placeable.RigidbodyAngularDamping is { } damping && obj.GetComponent<Rigidbody>() is { IsDestroyed: false } dampedBody)
+        {
+            dampedBody.AngularDamping = damping;
+        }
+        if (placeable.RigidbodyConstraints is { } constraints && obj.GetComponent<Rigidbody>() is { IsDestroyed: false } constrainedBody)
+        {
+            constrainedBody.Constraints = constraints;
+        }
 
         if (placeable.BackfaceCulling is { } backfaceCulling && obj.GetComponent<MeshComponent>() is { IsDestroyed: false } mesh)
         {
@@ -298,6 +306,10 @@ public static class LevelManager
             collider.SurfaceType = placeable.SurfaceType;
         }
         
+        if (placeable.Friction is { } friction && obj.Collider is { IsDestroyed: false } frictionCollider)
+        {
+            frictionCollider.Friction = friction;
+        }
         obj.SetActive(placeable.IsActive);
         obj.CompletePlacement();
         

@@ -25,7 +25,7 @@ internal sealed class BepuSimulation : IDisposable
     
     private int _dynamicCount;
 
-    private readonly record struct ShapeSettings(Vector3 Dimensions, Quaternion LocalOrientation);
+    private readonly record struct ShapeSettings(Vector3 Dimensions, Quaternion LocalOrientation, int Revision = 0);
 
     private sealed class BodyEntry(CollidableReference reference, TypedIndex shape, ShapeSettings settings, RigidPose pose,
         Rigidbody? body, float mass)
@@ -36,6 +36,10 @@ internal sealed class BepuSimulation : IDisposable
         public RigidPose Pose { get; set; } = pose;
         public Rigidbody? Body { get; } = body;
         public float Mass { get; } = mass;
+        public Vector3 ShapeCenterOffset { get; init; }
+        public RigidbodyConstraints Constraints { get; } = body?.Constraints ?? RigidbodyConstraints.None;
+        public BodyHandle? Anchor { get; set; }
+        public List<ConstraintHandle> ConstraintHandles { get; } = [];
     }
 
     public bool HasDynamicBodies => _dynamicCount > 0;
@@ -52,7 +56,7 @@ internal sealed class BepuSimulation : IDisposable
 
     public static bool IsDynamic(Collider collider)
     {
-        return collider is BoxCollider or SphereCollider or CapsuleCollider &&
+        return collider is BoxCollider or SphereCollider or CapsuleCollider or ConvexCollider &&
                !collider.Owner.IsStatic && IsSolid(collider) && GetBody(collider) is { IsEnabled: true };
     }
 
@@ -79,6 +83,7 @@ internal sealed class BepuSimulation : IDisposable
         
         for (var i = 0; i < MaxSteps && _elapsedTime >= Step; i++)
         {
+            ApplyAngularDamping(Step);
             _simulation.Timestep(Step);
             _elapsedTime -= Step;
         }
@@ -93,21 +98,82 @@ internal sealed class BepuSimulation : IDisposable
             var reference = _simulation.Bodies[entry.Reference.BodyHandle];
             var pose = reference.Pose;
             
-            body.LinearVelocity = reference.Velocity.Linear;
-            body.AngularVelocity = reference.Velocity.Angular;
+            body.SetSimulationVelocity(reference.Velocity.Linear, reference.Velocity.Angular);
             
             var transform = collider.Owner.Transform;
             var rotation = Quaternion.Normalize(pose.Orientation * Quaternion.Conjugate(entry.Settings.LocalOrientation));
             
             transform.Rotation = rotation;
-            transform.Position = pose.Position - Vector3.Transform(collider.Center * transform.Scale, rotation);
+            transform.Position = pose.Position - Vector3.Transform(collider.Center * transform.Scale + entry.ShapeCenterOffset, rotation);
             
             entry.Pose = new RigidPose(collider.GetWorldCenter(), transform.Rotation);
         }
     }
 
+    private void ApplyAngularDamping(float deltaSeconds)
+    {
+        // Exponential attenuation on every fixed physics step, including catch-up steps.
+        foreach (var entry in _entries.Values)
+        {
+            if (entry.Body is not { AngularDamping: > 0f } body) continue;
+            var reference = _simulation.Bodies[entry.Reference.BodyHandle];
+            if (!reference.Awake) continue;
+            reference.Velocity.Angular *= MathF.Exp(-body.AngularDamping * deltaSeconds);
+        }
+    }
+
+    private void SynchronizeConvex(ConvexCollider collider)
+    {
+        var body = GetBody(collider);
+        var dynamicBody = !collider.Owner.IsStatic && body is { IsEnabled: true } ? body : null;
+        if (!IsSolid(collider) || (!collider.Owner.IsStatic && body == null)) { Remove(collider); return; }
+        var center = collider.GetWorldCenter();
+        var rawRotation = collider.Owner.Transform.Rotation;
+        if (!PhysicsHelper.IsFinite(center) || !float.IsFinite(rawRotation.LengthSquared()) || rawRotation.LengthSquared() < 1e-8f)
+        {
+            Remove(collider);
+            return;
+        }
+        var rotation = Quaternion.Normalize(rawRotation);
+        var settings = new ShapeSettings(collider.Owner.Transform.Scale, Quaternion.Identity, collider.GeometryRevision);
+        var mass = dynamicBody?.Mass ?? 1f;
+        if (_entries.TryGetValue(collider, out var entry) && entry.Body == dynamicBody && entry.Mass == mass &&
+            entry.Constraints == (dynamicBody?.Constraints ?? RigidbodyConstraints.None) && entry.Settings == settings &&
+            entry.Pose.Position == center && entry.Pose.Orientation == rawRotation)
+        {
+            if (dynamicBody != null)
+            {
+                var existing = _simulation.Bodies[entry.Reference.BodyHandle];
+                if (existing.Velocity.Linear != dynamicBody.LinearVelocity || existing.Velocity.Angular != dynamicBody.AngularVelocity)
+                {
+                    existing.Awake = true;
+                    existing.Velocity = new BodyVelocity(dynamicBody.LinearVelocity, dynamicBody.AngularVelocity);
+                }
+            }
+            return;
+        }
+        var points = collider.ScaledPoints();
+        ConvexHullHelper.CreateShape(points.AsSpan(), _pool, out var offset, out var hull);
+        var added = false;
+        try
+        {
+            Remove(collider);
+            var pose = new RigidPose(center + Vector3.Transform(offset, rotation), rotation);
+            var velocity = dynamicBody == null ? default : new BodyVelocity(dynamicBody.LinearVelocity, dynamicBody.AngularVelocity);
+            var (reference, shape) = Add(hull, pose, velocity, dynamicBody);
+            added = true;
+            var created = new BodyEntry(reference, shape, settings, new RigidPose(center, rawRotation), dynamicBody, mass)
+                { ShapeCenterOffset = offset };
+            _entries.Add(collider, created);
+            _colliders.Add(reference, collider);
+            if (dynamicBody != null && dynamicBody.Constraints != RigidbodyConstraints.None) AddConstraints(collider, created, pose);
+        }
+        finally { if (!added) hull.Dispose(_pool); }
+    }
+
     private void Synchronize(Collider collider)
     {
+        if (collider is ConvexCollider convex) { SynchronizeConvex(convex); return; }
         var body = GetBody(collider);
         var dynamicBody = !collider.Owner.IsStatic && body is { IsEnabled: true } ? body : null;
         
@@ -126,7 +192,7 @@ internal sealed class BepuSimulation : IDisposable
         }
 
         var mass = dynamicBody?.Mass ?? 1f;
-        if (_entries.TryGetValue(collider, out var entry) && entry.Body == dynamicBody && entry.Mass == mass &&
+        if (_entries.TryGetValue(collider, out var entry) && entry.Body == dynamicBody && entry.Mass == mass && entry.Constraints == (dynamicBody?.Constraints ?? RigidbodyConstraints.None) &&
             entry.Settings == settings && entry.Pose.Position == center && entry.Pose.Orientation == rotation)
         {
             if (dynamicBody != null)
@@ -159,13 +225,18 @@ internal sealed class BepuSimulation : IDisposable
             _ => throw new InvalidOperationException("Unsupported Bepu shape.")
         };
 
-        _entries.Add(collider, new BodyEntry(reference, shape, settings, new RigidPose(center, rotation), dynamicBody, mass));
+        var created = new BodyEntry(reference, shape, settings, new RigidPose(center, rotation), dynamicBody, mass);
+        _entries.Add(collider, created);
+        if (dynamicBody != null && dynamicBody.Constraints != RigidbodyConstraints.None)
+            AddConstraints(collider, created, pose);
         _colliders.Add(reference, collider);
     }
 
     internal static BodyVelocity CalculatePointImpulse(Rigidbody body, Vector3 impulse, Vector3 worldPoint)
     {
         ObjectDisposedException.ThrowIf(body.IsDestroyed, body);
+        if (body.Owner?.Collider is ConvexCollider { IsDestroyed: false } convex)
+            return CalculateConvexPointImpulse(body, convex, impulse, worldPoint);
         if (body.Owner?.Collider is not { IsDestroyed: false } collider || !TryGetShapeSettings(collider, out var settings))
         {
             throw new InvalidOperationException("A point impulse requires a valid box, sphere or capsule collider.");
@@ -192,6 +263,29 @@ internal sealed class BepuSimulation : IDisposable
         var velocity = new BodyVelocity(body.LinearVelocity, body.AngularVelocity);
         BodyReference.ApplyImpulse(impulse, worldPoint - center, ref inertia, ref pose, ref velocity);
         return velocity;
+    }
+
+    private static BodyVelocity CalculateConvexPointImpulse(Rigidbody body, ConvexCollider collider, Vector3 impulse, Vector3 worldPoint)
+    {
+        var pool = new BufferPool();
+        try
+        {
+            ConvexHullHelper.CreateShape(collider.ScaledPoints().AsSpan(), pool, out var center, out var hull);
+            try
+            {
+                var rawRotation = collider.Owner.Transform.Rotation;
+                if (!PhysicsHelper.IsFinite(collider.GetWorldCenter()) || !float.IsFinite(rawRotation.LengthSquared()) || rawRotation.LengthSquared() < 1e-8f)
+                    throw new InvalidOperationException("A point impulse requires a valid convex collider pose.");
+                var rotation = Quaternion.Normalize(rawRotation);
+                var pose = new RigidPose(collider.GetWorldCenter() + Vector3.Transform(center, rotation), rotation);
+                var inertia = hull.ComputeInertia(body.Mass);
+                var velocity = new BodyVelocity(body.LinearVelocity, body.AngularVelocity);
+                BodyReference.ApplyImpulse(impulse, worldPoint - pose.Position, ref inertia, ref pose, ref velocity);
+                return velocity;
+            }
+            finally { hull.Dispose(pool); }
+        }
+        finally { pool.Clear(); }
     }
 
     private static bool TryGetShapeSettings(Collider collider, out ShapeSettings settings)
@@ -261,6 +355,41 @@ internal sealed class BepuSimulation : IDisposable
         return (reference, shape);
     }
 
+    private void AddConstraints(Collider collider, BodyEntry entry, RigidPose pose)
+    {
+        // A shapeless kinematic anchor defines fixed world axes and never generates contacts.
+        var anchor = _simulation.Bodies.Add(BodyDescription.CreateKinematic(
+            new RigidPose(collider.Owner.Transform.Position, Quaternion.Identity), default(CollidableDescription),
+            new BodyActivityDescription(0.01f)));
+        entry.Anchor = anchor;
+        var offset = Vector3.Transform(collider.Owner.Transform.Position - pose.Position,
+            Quaternion.Conjugate(pose.Orientation));
+        var axes = new[] { Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ };
+        for (var axis = 0; axis < 3; axis++)
+        {
+            if (((int)entry.Constraints & (1 << axis)) != 0)
+            {
+                var constraint = new LinearAxisServo
+                {
+                    LocalOffsetA = Vector3.Zero, LocalOffsetB = offset,
+                    LocalPlaneNormal = axes[axis], TargetOffset = 0f,
+                    SpringSettings = new SpringSettings(120f, 1f),
+                    ServoSettings = ServoSettings.Default
+                };
+                entry.ConstraintHandles.Add(_simulation.Solver.Add(anchor, entry.Reference.BodyHandle, constraint));
+            }
+            if (((int)entry.Constraints & (1 << (axis + 3))) != 0)
+            {
+                var constraint = new AngularAxisMotor
+                {
+                    LocalAxisA = axes[axis], TargetVelocity = 0f,
+                    Settings = new MotorSettings(float.MaxValue, 0f)
+                };
+                entry.ConstraintHandles.Add(_simulation.Solver.Add(anchor, entry.Reference.BodyHandle, constraint));
+            }
+        }
+    }
+
     public void Remove(Collider collider)
     {
         if (!_entries.Remove(collider, out var entry))
@@ -270,6 +399,10 @@ internal sealed class BepuSimulation : IDisposable
 
         if (entry.Body != null)
         {
+            foreach (var constraint in entry.ConstraintHandles)
+                _simulation.Solver.Remove(constraint);
+            if (entry.Anchor is { } anchor)
+                _simulation.Bodies.Remove(anchor);
             _simulation.Bodies.Remove(entry.Reference.BodyHandle);
             _dynamicCount--;
         }
@@ -279,7 +412,7 @@ internal sealed class BepuSimulation : IDisposable
         }
 
         _colliders.Remove(entry.Reference);
-        _simulation.Shapes.Remove(entry.Shape);
+        _simulation.Shapes.RemoveAndDispose(entry.Shape, _pool);
     }
 
     public void Dispose()
@@ -305,7 +438,9 @@ internal sealed class BepuSimulation : IDisposable
         public bool ConfigureContactManifold<T>(int workerIndex, CollidablePair pair, ref T manifold,
             out PairMaterialProperties material) where T : unmanaged, IContactManifold<T>
         {
-            material = new PairMaterialProperties(0.8f, 2f, new SpringSettings(30f, 1f));
+            // Weight separately to avoid overflowing when both coefficients are large.
+            var friction = colliders[pair.A].Friction * 0.5f + colliders[pair.B].Friction * 0.5f;
+            material = new PairMaterialProperties(friction, 2f, new SpringSettings(30f, 1f));
             return true;
         }
 

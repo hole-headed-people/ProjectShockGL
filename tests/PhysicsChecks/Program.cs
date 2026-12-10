@@ -6,6 +6,238 @@ using Body = ProjectShockGL.Core.Object;
 
 Physics.Initialize();
 
+Run("Bepu convex bodies preserve an offset shape origin and release hull resources repeatedly", scene =>
+{
+    var floor=scene.Body(new Vector3(0,-.5f,0));floor.IsStatic=true;
+    floor.AddComponent<BoxCollider>().HalfExtents=new Vector3(20,.5f,20);
+    var owner=scene.Body(new Vector3(0,4,0));
+    var hull=owner.AddComponent<ConvexCollider>();
+    var data=BrushData.CreateBox();
+    data=data with {Vertices=data.Vertices.Select(v=>v with {Position=v.Position+Vector3.UnitX*2}).ToArray()};
+    hull.SetGeometry(data);
+    var body=owner.AddComponent<Rigidbody>();body.Constraints=RigidbodyConstraints.FreezeRotation;
+    body.AddImpulse(Vector3.UnitY,new Vector3(2,4,0));
+    for(var i=0;i<180;i++) Physics.Update(1f/60);
+    Check(MathF.Abs(owner.Transform.Position.X)<.001f && owner.Transform.Position.Y>.45f && owner.Transform.Position.Y<.55f);
+    for(var i=0;i<20;i++)
+    {
+        hull.SetGeometry(data);
+        Physics.Update(1f/60);
+    }
+    Check(float.IsFinite(owner.Transform.Position.Y));
+});
+
+Run("RaycastAll is ordered and preserves filters, layers and invalid query behavior", scene =>
+{
+    var far = scene.Sphere(new Vector3(0, 0, 6));
+    var near = scene.Sphere(new Vector3(0, 0, 2));
+    var trigger = scene.Sphere(new Vector3(0, 0, 4));
+    trigger.IsTrigger = true;
+    far.Owner.Layer = 2;
+    var all = Physics.RaycastAll(Vector3.Zero, Vector3.UnitZ * 5, 10, -1);
+    Check(all.Length == 3 && all[0].Collider == near && all[1].Collider == trigger && all[2].Collider == far);
+    NearFloat(all[0].Distance, 1.5f);
+    Near(all[0].Point, new Vector3(0, 0, 1.5f));
+    Check(Physics.RaycastAll(Vector3.Zero, Vector3.UnitZ, 10, -1,
+        new PhysicsQueryFilter { IgnoreObject = near.Owner, IgnoreTriggers = true }).Single().Collider == far);
+    Check(Physics.RaycastAll(Vector3.Zero, Vector3.UnitZ, 10, 2).Single().Collider == far);
+    Check(Physics.RaycastAll(Vector3.Zero, Vector3.UnitZ, 10, -1,
+        new PhysicsQueryFilter { IgnoreCollider = near, IgnoreTriggers = true }).Single().Collider == far);
+    far.IsEnabled = false;
+    near.Owner.SetActive(false);
+    trigger.Owner.Destroy();
+    Check(Physics.RaycastAll(Vector3.Zero, Vector3.UnitZ, 10, -1).Length == 0);
+    Check(Physics.RaycastAll(Vector3.Zero, Vector3.Zero, 10, -1).Length == 0);
+    Check(Physics.RaycastAll(Vector3.Zero, Vector3.UnitZ, -1, -1).Length == 0);
+    Check(Physics.RaycastAll(new Vector3(float.NaN), Vector3.UnitZ, 10, -1).Length == 0);
+});
+
+Run("Angular damping defaults to zero and rejects invalid values", scene =>
+{
+    var body = scene.Body(Vector3.Zero).AddComponent<Rigidbody>();
+    Check(body.AngularDamping == 0f);
+    body.AngularDamping = 2f;
+    foreach (var invalid in new[] { -1f, float.NaN, float.PositiveInfinity, float.NegativeInfinity })
+        Throws(() => body.AngularDamping = invalid);
+    Check(body.AngularDamping == 2f);
+});
+
+Run("Angular damping uses fixed-step exponential decay independently of frame rate", _ =>
+{
+    Vector3 Spin(float damping, int frames, RigidbodyConstraints constraints = RigidbodyConstraints.None,
+        bool changeDuringSimulation = false)
+    {
+        using var scene = new Scene();
+        var owner = scene.Body(new Vector3(0, 10, 0));
+        owner.AddComponent<SphereCollider>();
+        var body = owner.AddComponent<Rigidbody>();
+        body.Constraints = constraints;
+        body.AngularDamping = damping;
+        body.LinearVelocity = Vector3.UnitX * 4;
+        body.AngularVelocity = new Vector3(1, 2, 3);
+        for (var i = 0; i < frames; i++)
+        {
+            if (changeDuringSimulation && i == frames / 2) body.AngularDamping = 2f;
+            Physics.Update(1f / frames);
+        }
+        Check(MathF.Abs(body.LinearVelocity.X - 4f) < .001f);
+        return body.AngularVelocity;
+    }
+    var initial = new Vector3(1, 2, 3);
+    Near(Spin(0, 60), initial);
+    var expected = initial * MathF.Exp(-1f);
+    Check(Vector3.Distance(Spin(1, 30), expected) < .002f);
+    Check(Vector3.Distance(Spin(1, 60), expected) < .002f);
+    Check(Vector3.Distance(Spin(1, 120), expected) < .002f);
+    Check(Vector3.Distance(Spin(0, 60, changeDuringSimulation: true), expected) < .002f);
+    var locked = Spin(1, 60, RigidbodyConstraints.FreezeRotationX | RigidbodyConstraints.FreezeRotationZ);
+    Check(MathF.Abs(locked.X) < .001f && MathF.Abs(locked.Z) < .001f);
+    Check(MathF.Abs(locked.Y - expected.Y) < .002f);
+    Check(Spin(float.MaxValue, 60) == Vector3.Zero);
+});
+
+Run("Rigidbody constraints validate flags and filter velocities and impulses", scene =>
+{
+    var owner = scene.Body(new Vector3(0, 4, 0));
+    owner.AddComponent<BoxCollider>();
+    var body = owner.AddComponent<Rigidbody>();
+    Check(body.Constraints == RigidbodyConstraints.None);
+    body.Constraints = RigidbodyConstraints.FreezePositionX | RigidbodyConstraints.FreezeRotationZ;
+    body.LinearVelocity = Vector3.One;
+    body.AngularVelocity = Vector3.One;
+    Near(body.LinearVelocity, new Vector3(0, 1, 1));
+    Near(body.AngularVelocity, new Vector3(1, 1, 0));
+    body.AddImpulse(new Vector3(3, 0, 0));
+    Check(body.LinearVelocity.X == 0);
+    body.AddImpulse(new Vector3(3, 0, 0), owner.Transform.Position + Vector3.UnitY);
+    Check(body.LinearVelocity.X == 0 && body.AngularVelocity.Z == 0);
+    Throws(() => body.Constraints = (RigidbodyConstraints)64);
+    body.Constraints = RigidbodyConstraints.FreezeAll;
+    Check(body.LinearVelocity == Vector3.Zero && body.AngularVelocity == Vector3.Zero);
+});
+
+Run("All 63 axis combinations constrain world motion during solver steps", _ =>
+{
+    for (var flags = 1; flags <= 63; flags++)
+    {
+        using var scene = new Scene();
+        var owner = scene.Body(new Vector3(2, 4, 6));
+        owner.Transform.Rotation = Quaternion.CreateFromYawPitchRoll(.4f, .2f, .3f);
+        var shape = owner.AddComponent<SphereCollider>();
+        var body = owner.AddComponent<Rigidbody>();
+        body.Constraints = (RigidbodyConstraints)flags;
+        body.LinearVelocity = new Vector3(1, 2, 3);
+        body.AngularVelocity = new Vector3(.3f, .4f, .5f);
+        for (var i = 0; i < 60; i++) Physics.Update(1f / 60);
+        var displacement = owner.Transform.Position - new Vector3(2, 4, 6);
+        for (var axis = 0; axis < 3; axis++)
+        {
+            if ((flags & (1 << axis)) != 0)
+                Check(MathF.Abs(displacement[axis]) < 0.003f);
+            else
+                Check(MathF.Abs(displacement[axis]) > 0.1f);
+            if ((flags & (1 << (axis + 3))) != 0)
+                Check(MathF.Abs(body.AngularVelocity[axis]) < 0.001f);
+            else
+                Check(MathF.Abs(body.AngularVelocity[axis]) > 0.05f);
+        }
+        if ((body.Constraints & RigidbodyConstraints.FreezeRotation) == RigidbodyConstraints.FreezeRotation)
+            Check(MathF.Abs(Quaternion.Dot(owner.Transform.Rotation,
+                Quaternion.CreateFromYawPitchRoll(.4f, .2f, .3f))) > .99999f);
+    }
+});
+
+Run("Locked body resists collisions and constraints can be removed or rebased", scene =>
+{
+    var locked = scene.Body(new Vector3(0, 3, 0));
+    locked.AddComponent<BoxCollider>().HalfExtents = new Vector3(.5f);
+    var body = locked.AddComponent<Rigidbody>();
+    body.Constraints = RigidbodyConstraints.FreezeAll;
+    var moving = scene.Body(new Vector3(-2, 3, 0));
+    moving.AddComponent<BoxCollider>().HalfExtents = new Vector3(.5f);
+    var other = moving.AddComponent<Rigidbody>();
+    other.Constraints = RigidbodyConstraints.FreezePositionY | RigidbodyConstraints.FreezeRotation;
+    other.LinearVelocity = Vector3.UnitX * 5;
+    for (var i = 0; i < 90; i++) Physics.Update(1f / 60);
+    Check(Vector3.Distance(locked.Transform.Position, new Vector3(0, 3, 0)) < .01f);
+    Check(moving.Transform.Position.X < -.9f);
+    locked.Transform.Position = new Vector3(10, 4, 0);
+    for (var i = 0; i < 30; i++) Physics.Update(1f / 60);
+    Check(Vector3.Distance(locked.Transform.Position, new Vector3(10, 4, 0)) < .01f);
+    body.Mass = 3;
+    Physics.Update(1f / 60);
+    body.Constraints = RigidbodyConstraints.None;
+    body.AddImpulse(Vector3.UnitX * 3);
+    for (var i = 0; i < 30; i++) Physics.Update(1f / 60);
+    Check(locked.Transform.Position.X > 10.1f && locked.Transform.Position.Y < 3.5f);
+});
+
+Run("Axis locks preserve an offset collider owner's origin while allowing yaw", scene =>
+{
+    var owner = scene.Body(new Vector3(2, 4, 6));
+    owner.Transform.Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, .6f);
+    var collider = owner.AddComponent<CapsuleCollider>();
+    collider.Center = new Vector3(.3f, .2f, -.4f);
+    collider.LocalAxis = Vector3.UnitX;
+    var body = owner.AddComponent<Rigidbody>();
+    body.Constraints = RigidbodyConstraints.FreezePosition | RigidbodyConstraints.FreezeRotationX | RigidbodyConstraints.FreezeRotationZ;
+    body.AngularVelocity = new Vector3(0, 1, 0);
+    var original = owner.Transform.Rotation;
+    for (var i = 0; i < 60; i++) Physics.Update(1f / 60);
+    Check(Vector3.Distance(owner.Transform.Position, new Vector3(2, 4, 6)) < .02f);
+    Check(MathF.Abs(Quaternion.Dot(original, owner.Transform.Rotation)) < .99f);
+    Check(MathF.Abs(body.AngularVelocity.X) < .001f && MathF.Abs(body.AngularVelocity.Z) < .001f);
+});
+
+Run("Collider friction defaults, validation and values above one", scene =>
+{
+    foreach (var collider in new Collider[] { new BoxCollider(), new SphereCollider(), new CapsuleCollider() })
+    {
+        Check(collider.Friction == 0.8f);
+        collider.Friction = 2f;
+        Check(collider.Friction == 2f);
+        foreach (var invalid in new[] { -1f, float.NaN, float.PositiveInfinity, float.NegativeInfinity })
+            Throws(() => collider.Friction = invalid);
+        Check(collider.Friction == 2f);
+    }
+});
+
+Run("Bepu friction slows sliding and averages both surfaces", _ =>
+{
+    float Slide(float floorFriction, float bodyFriction, bool changeDuringSlide = false)
+    {
+        using var scene = new Scene();
+        var floor = scene.Body(new Vector3(0, -0.5f, 0));
+        floor.IsStatic = true;
+        var floorCollider = floor.AddComponent<BoxCollider>();
+        floorCollider.HalfExtents = new Vector3(100, 0.5f, 10);
+        floorCollider.Friction = floorFriction;
+        var box = scene.Body(new Vector3(0, 0.51f, 0));
+        var collider = box.AddComponent<BoxCollider>();
+        collider.HalfExtents = new Vector3(0.5f);
+        collider.Friction = bodyFriction;
+        var body = box.AddComponent<Rigidbody>();
+        body.LinearVelocity = new Vector3(5, 0, 0);
+        for (var i = 0; i < 60; i++)
+        {
+            if (changeDuringSlide && i == 30)
+                floorCollider.Friction = collider.Friction = 0.8f;
+            Physics.Update(1f / 60);
+        }
+        return body.LinearVelocity.X;
+    }
+    var free = Slide(0, 0);
+    var normal = Slide(0.8f, 0.8f);
+    var mixed = Slide(0, 0.8f);
+    var swapped = Slide(0.8f, 0);
+    var equivalent = Slide(0, 1.6f);
+    Check(MathF.Abs(free - 5f) < 0.01f);
+    Check(MathF.Abs(normal) < MathF.Abs(mixed) && MathF.Abs(mixed) < free);
+    Check(MathF.Abs(mixed - swapped) < 0.01f);
+    Check(MathF.Abs(normal - equivalent) < 0.01f);
+    Check(Slide(0, 0, true) < free - 0.5f);
+});
+
 Run("Every query preserves defaults and consistently filters objects, colliders, triggers and layers", scene =>
 {
     var owner = scene.Body(Vector3.Zero);
@@ -769,6 +1001,15 @@ Run("Idle recovery preserves floor support and does not run in editor", scene =>
 
 Console.WriteLine("All physics checks passed.");
 
+static BrushData ConvexRamp()
+{
+    Vector2[] outline=[new(0,-1),new(4,-1),new(4,2),new(0,0)];
+    var vertices=outline.Select(p=>new Vector3(p,-2)).Concat(outline.Select(p=>new Vector3(p,2)))
+        .Select(p=>new BrushVertexData {Id=Guid.NewGuid(),Position=p}).ToArray();
+    int[][] loops=[[3,2,1,0],[4,5,6,7],[0,1,5,4],[1,2,6,5],[2,3,7,6],[3,0,4,7]];
+    return new BrushData {Vertices=vertices,Faces=loops.Select(loop=>new BrushPolygonData
+        {Id=Guid.NewGuid(),VertexIds=loop.Select(i=>vertices[i].Id).ToArray()}).ToArray()};
+}
 static void Run(string name, Action<Scene> test)
 {
     using var scene = new Scene();

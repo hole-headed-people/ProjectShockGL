@@ -4,7 +4,16 @@ namespace ProjectShockGL.Core;
 
 public abstract class Collider : Component
 {
+    public const float DefaultFriction = 0.8f;
+
+    private float _friction = DefaultFriction;
     private Vector3 _center;
+
+    public float Friction
+    {
+        get => _friction;
+        set => _friction = NonNegative(value, nameof(Friction));
+    }
     
     public Vector3 Center
     {
@@ -22,7 +31,11 @@ public abstract class Collider : Component
 
     protected static float NonNegative(float value, string name)
     {
-        if (!float.IsFinite(value) || value < 0) throw new ArgumentOutOfRangeException(name);
+        if (!float.IsFinite(value) || value < 0)
+        {
+            throw new ArgumentOutOfRangeException(name);
+        }
+        
         return value;
     }
 

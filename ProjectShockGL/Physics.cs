@@ -328,6 +328,32 @@ public class Physics
         return true;
     }
 
+    /// <summary>Returns every collider hit by the ray, sorted from nearest to farthest.</summary>
+    public static RaycastHit[] RaycastAll(Vector3 origin, Vector3 direction, float maxDistance, int layerMask,
+        PhysicsQueryFilter filter = default)
+    {
+        if (_instance == null || !PhysicsHelper.IsFinite(origin) || float.IsNaN(maxDistance) || maxDistance < 0 ||
+            !PhysicsHelper.TryNormalize(direction, out var normalizedDir))
+        {
+            return [];
+        }
+
+        var hits = new List<RaycastHit>();
+        
+        foreach (var collider in _instance._colliders)
+        {
+            if (Matches(collider, layerMask, filter) &&
+                PhysicsHelper.RayIntersectsCollider(origin, normalizedDir, maxDistance, collider, out var distance,
+                    out var normal))
+            {
+                hits.Add(new RaycastHit(collider, distance, origin + normalizedDir * distance, normal));
+            }
+        }
+        
+        hits.Sort((a, b) => a.Distance.CompareTo(b.Distance));
+        
+        return hits.ToArray();
+    }
     public static bool OverlapCapsule(Vector3 a, Vector3 b, float radius, int layerMask, out Collider? hit,
         PhysicsQueryFilter filter = default)
     {
@@ -363,6 +389,7 @@ public class Physics
         }
 
         var candidates = new List<(Collider, (Vector3, Vector3))>();
+        
         foreach (var collider in _instance._colliders)
         {
             if (!Matches(collider, layerMask, filter))
@@ -371,6 +398,7 @@ public class Physics
             }
 
             var colliderBounds = collider.GetWorldBounds();
+            
             if (PhysicsHelper.AabbOverlap(bounds, colliderBounds))
             {
                 candidates.Add((collider, colliderBounds));

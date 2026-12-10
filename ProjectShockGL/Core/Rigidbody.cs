@@ -6,6 +6,42 @@ namespace ProjectShockGL.Core;
 public sealed class Rigidbody : Component
 {
     private float _mass = 1f;
+    private float _angularDamping;
+
+    public float AngularDamping
+    {
+        get => _angularDamping;
+        set
+        {
+            if (!float.IsFinite(value) || value < 0f)
+                throw new ArgumentOutOfRangeException(nameof(value), "Angular damping must be finite and nonnegative.");
+            _angularDamping = value;
+        }
+    }
+    private RigidbodyConstraints _constraints;
+
+    public RigidbodyConstraints Constraints
+    {
+        get => _constraints;
+        set
+        {
+            if ((value & ~RigidbodyConstraints.FreezeAll) != 0)
+                throw new ArgumentOutOfRangeException(nameof(value));
+            _constraints = value;
+            _linearVelocity = ConstrainLinear(_linearVelocity);
+            _angularVelocity = ConstrainAngular(_angularVelocity);
+        }
+    }
+
+    internal Vector3 ConstrainLinear(Vector3 velocity) => new(
+        (_constraints & RigidbodyConstraints.FreezePositionX) != 0 ? 0f : velocity.X,
+        (_constraints & RigidbodyConstraints.FreezePositionY) != 0 ? 0f : velocity.Y,
+        (_constraints & RigidbodyConstraints.FreezePositionZ) != 0 ? 0f : velocity.Z);
+
+    internal Vector3 ConstrainAngular(Vector3 velocity) => new(
+        (_constraints & RigidbodyConstraints.FreezeRotationX) != 0 ? 0f : velocity.X,
+        (_constraints & RigidbodyConstraints.FreezeRotationY) != 0 ? 0f : velocity.Y,
+        (_constraints & RigidbodyConstraints.FreezeRotationZ) != 0 ? 0f : velocity.Z);
     
     private Vector3 _linearVelocity;
     private Vector3 _angularVelocity;
@@ -55,7 +91,7 @@ public sealed class Rigidbody : Component
                 throw new ArgumentOutOfRangeException(nameof(value), "Velocity must be finite.");
             }
 
-            _linearVelocity = value;
+            _linearVelocity = ConstrainLinear(value);
         }
     }
     
@@ -69,8 +105,15 @@ public sealed class Rigidbody : Component
                 throw new ArgumentOutOfRangeException(nameof(value), "Angular velocity must be finite.");
             }
 
-            _angularVelocity = value;
+            _angularVelocity = ConstrainAngular(value);
         }
+    }
+
+    internal void SetSimulationVelocity(Vector3 linear, Vector3 angular)
+    {
+        // A rotating offset collider can need center-of-mass motion even with a fixed owner origin.
+        _linearVelocity = linear;
+        _angularVelocity = angular;
     }
 
     public void AddImpulse(Vector3 impulse)
@@ -97,7 +140,7 @@ public sealed class Rigidbody : Component
             throw new ArgumentOutOfRangeException(nameof(impulse), "The impulse must produce finite velocities.");
         }
 
-        _linearVelocity = velocity.Linear;
-        _angularVelocity = velocity.Angular;
+        _linearVelocity = ConstrainLinear(velocity.Linear);
+        _angularVelocity = ConstrainAngular(velocity.Angular);
     }
 }

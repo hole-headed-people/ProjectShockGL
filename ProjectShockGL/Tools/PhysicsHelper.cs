@@ -3,7 +3,7 @@ using ProjectShockGL.Core;
 
 namespace ProjectShockGL.Tools;
 
-public static class PhysicsHelper
+public static partial class PhysicsHelper
 {
     private readonly record struct DVector(double X, double Y, double Z)
     {
@@ -132,6 +132,7 @@ public static class PhysicsHelper
         SphereCollider sphere => SphereSphere(center, radius, sphere),
         BoxCollider box => SphereBox(center, radius, box),
         CapsuleCollider capsule => SphereCapsule(center, radius, capsule),
+        ConvexCollider convex => CapsuleConvex(center, center, radius, convex),
         _ => false
     };
 
@@ -177,6 +178,7 @@ public static class PhysicsHelper
                 sphere.WorldRadius, out distance, out normal),
             BoxCollider box => RayBox(origin, dir, maxDist, box, out distance, out normal),
             CapsuleCollider capsule => RayCapsule(origin, dir, maxDist, capsule, out distance, out normal),
+            ConvexCollider convex => RayConvex(origin, dir, maxDist, convex, out distance, out normal),
             _ => false
         };
     }
@@ -433,6 +435,7 @@ public static class PhysicsHelper
         SphereCollider sphere => CapsuleSphere(a, b, radius, sphere),
         BoxCollider box => CapsuleIntersectsBox(a, b, radius, box),
         CapsuleCollider capsule => CapsuleCapsule(a, b, radius, capsule),
+        ConvexCollider convex => CapsuleConvex(a, b, radius, convex),
         _ => false
     };
 
@@ -578,6 +581,8 @@ public static class PhysicsHelper
         
         switch (obstacle)
         {
+            case ConvexCollider convex:
+                return ConvexContactNormal(a, b, convex);
             case BoxCollider box:
                 var rotation = box.Owner.Transform.Rotation;
                 var inverse = Quaternion.Inverse(rotation);

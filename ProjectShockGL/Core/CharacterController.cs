@@ -91,6 +91,8 @@ public class CharacterController : CapsuleCollider
             min = Vector3.Min(min, obstacle.Bounds.min);
             max = Vector3.Max(max, obstacle.Bounds.max);
             AddDirection(PhysicsHelper.CapsuleContactNormal(a, b, obstacle.Collider));
+            if (obstacle.Collider is ConvexCollider convex)
+                foreach (var plane in convex.WorldGeometry.Planes) AddDirection(plane.Normal);
             var rotation = obstacle.Collider is BoxCollider
                 ? obstacle.Collider.Owner.Transform.Rotation : Quaternion.Identity;
             foreach (var axis in new[] { Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ })
@@ -440,14 +442,22 @@ public class CharacterController : CapsuleCollider
             if ((allowStairEdge || stairLanding || displacement.Y < 0f) &&
                 !clear && normal.Y > 0 && !Walkable(normal) && StepOffset > 0 &&
                 Blocked(landing - Vector3.UnitY * (margin * 3), out var obstacle) &&
-                obstacle is BoxCollider box &&
-                PhysicsHelper.TryGetStairSupport(a + landing, b + landing, queryRadius, box,
-                    StepOffset, out var treadNormal) && Walkable(treadNormal))
+                TryStairNormal(obstacle, a + landing, b + landing, out var treadNormal) && Walkable(treadNormal))
             {
                 normal = treadNormal;
             }
             
             return !clear && Walkable(normal);
+        }
+
+        bool TryStairNormal(Collider? obstacle, Vector3 first, Vector3 second, out Vector3 normal)
+        {
+            if (obstacle is BoxCollider box)
+                return PhysicsHelper.TryGetStairSupport(first, second, queryRadius, box, StepOffset, out normal);
+            if (obstacle is ConvexCollider convex)
+                return PhysicsHelper.TryGetConvexStairSupport(first, second, queryRadius, convex, StepOffset, out normal);
+            normal = default;
+            return false;
         }
 
         void MoveHorizontal(Vector3 movement)
