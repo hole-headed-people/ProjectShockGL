@@ -3,7 +3,7 @@ using Silk.NET.OpenGL;
 
 namespace ProjectShockGL.Rendering;
 
-public class Mesh : IDisposable
+public partial class Mesh : IDisposable
 {
     private readonly GL _gl;
 
@@ -244,6 +244,7 @@ public class Mesh : IDisposable
     }
     public void Dispose()
     {
+        ReleaseSkinningData();
         if (_colorVbo != 0) _gl.DeleteBuffer(_colorVbo);
         _colorVbo=0;
         if (_lightmapVbo != 0)

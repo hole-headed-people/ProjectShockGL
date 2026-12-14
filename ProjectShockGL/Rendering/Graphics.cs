@@ -186,6 +186,9 @@ public class Graphics
         Renderer.DrawQuadMesh(texture, model, color, lit, ignoreDepth, shader: shader, shaderParameters: shaderParameters, surfaceMode: surfaceMode, alphaCutoff: alphaCutoff, dynamicAmbient: dynamicAmbient);
     }
 
+    internal void DrawSkinnedMesh(Mesh mesh, ReadOnlySpan<Matrix4x4> joints, Matrix4x4 model, Texture texture,
+        Color color, bool lit, bool ignoreDepth, bool backfaceCulling, SurfaceMode mode, float cutoff)
+        => Renderer.DrawSkinnedMesh(mesh, joints, model, texture, color, lit, ignoreDepth, backfaceCulling, mode, cutoff);
     public void DrawMesh(Mesh mesh, Vector3 position, Quaternion rotation, Vector3 scale, Texture texture, Color color, bool lit = false, bool ignoreDepth = false, ShaderProgram? shader = null, ShaderParameters? shaderParameters = null, bool backfaceCulling = true, SurfaceMode surfaceMode = SurfaceMode.Cutout, float alphaCutoff = 0.5f, Texture? lightmap = null, Vector4? lightmapRect = null, bool dynamicAmbient = false, ParticleBlendMode particleBlendMode = ParticleBlendMode.Alpha)
     {
         var model = Matrix4x4.CreateScale(scale)

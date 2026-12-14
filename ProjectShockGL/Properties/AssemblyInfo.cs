@@ -6,3 +6,4 @@ using System.Runtime.CompilerServices;
 
 [assembly: InternalsVisibleTo("BloomChecks")]
 [assembly: InternalsVisibleTo("ProjectShockGLEditor")]
+[assembly: InternalsVisibleTo("SkinningChecks")]

@@ -11,6 +11,7 @@ public class Renderer : IDisposable
     private int _screenWidth;
     private int _screenHeight;
 
+    private SkinningPalette? _skinningPalette;
     private uint _unlitProgram;
     private uint _litProgram;
     
@@ -606,6 +607,15 @@ public class Renderer : IDisposable
         }
     }
 
+    internal void DrawSkinnedMesh(Mesh mesh, ReadOnlySpan<Matrix4x4> joints, Matrix4x4 model,
+        Texture texture, Color color, bool lit, bool ignoreDepth, bool backfaceCulling, SurfaceMode mode, float cutoff)
+    {
+        var shader = Content.GetSkinningProgram(lit && !_frameForceUnlit);
+        _skinningPalette ??= new SkinningPalette(_gl);
+        using var binding = _skinningPalette.Bind(joints, shader);
+        DrawMesh(mesh, texture, model, color, lit, ignoreDepth, shader, backfaceCulling: backfaceCulling,
+            surfaceMode: mode, alphaCutoff: cutoff, dynamicAmbient: true);
+    }
     internal void DrawInstances(InstancedMesh instances, Texture texture, Color color, bool lit, bool backfaceCulling, Texture? lightmap = null, ShaderProgram? customShader = null, ShaderParameters? parameters = null)
     {
         if (ReferenceEquals(texture, ExcludedTexture))
@@ -1031,7 +1041,7 @@ public class Renderer : IDisposable
         
         _unlitProgram = _litProgram = 0;
         
-        Cleanup.Run(() => _postProcessor?.Dispose(), () => _gridRenderer?.Dispose(), () => _selectionBounds?.Dispose(),
+        Cleanup.Run(() => _skinningPalette?.Dispose(), () => _postProcessor?.Dispose(), () => _gridRenderer?.Dispose(), () => _selectionBounds?.Dispose(),
             () => _textMesh?.Dispose(), _quadMesh.Dispose,
             () =>
             {

@@ -1,4 +1,5 @@
 using ProjectShockGL.Audio;
+using ProjectShockGL.Animation;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using ProjectShockGL.Core;
@@ -34,6 +35,7 @@ public static class Content
     private static readonly Dictionary<string, Shader> Shaders = new();
     private static readonly Dictionary<(string Vertex, string Fragment), ShaderProgram> Programs = new();
     private static readonly Dictionary<string, Mesh> Meshes = new();
+    private static readonly Dictionary<string, SkeletalMesh> SkeletalMeshes = new(StringComparer.OrdinalIgnoreCase);
     private static readonly Dictionary<string, GeometryData> Geometries = new();
     private static readonly Dictionary<string, DetailAsset> Details = new();
     private static readonly Dictionary<string, ParticleAsset> Particles = new();
@@ -41,6 +43,9 @@ public static class Content
     private static readonly Dictionary<string, Level> Levels = new();
     private static readonly Dictionary<string, PostProcessProfile> PostProcessProfiles = new();
     
+    private static readonly Dictionary<SkeletalMesh, Mesh[]> SkeletalGpuMeshes = new();
+    private static readonly Dictionary<bool, ShaderProgram> SkinningPrograms = new();
+
     private static Texture? _whiteTexture;
     private static Mesh? _quadMesh;
     
@@ -382,6 +387,7 @@ public static class Content
             if (!File.Exists(path))
             {
                 Log.PrintWarning($"Resource not found: {path}");
+
                 return null;
             }
             
@@ -393,6 +399,55 @@ public static class Content
         catch (Exception error)
         {
             Log.PrintError($"LoadPostProcessProfile failed for '{name}'.", error);
+            throw;
+        }
+    }
+
+    /// <summary>Loads shared CPU rig data from Content/SkeletalMeshes. No rendering or playback is created.</summary>
+    public static SkeletalMesh LoadSkeletalMesh(string name, bool reload = false)
+    {
+        DetailAsset.ValidateReference(name, nameof(name));
+
+        var root = System.IO.Path.GetFullPath(System.IO.Path.Combine(Path, "SkeletalMeshes"));
+        var path = System.IO.Path.GetFullPath(System.IO.Path.Combine(root, name.Replace('\\', '/')));
+
+        if (!path.StartsWith(root + System.IO.Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException("Skeletal meshes must be inside Content/SkeletalMeshes.");
+        }
+
+        var extension = System.IO.Path.GetExtension(path);
+
+        if (extension.Length == 0)
+        {
+            if (File.Exists(path + ".glb") && File.Exists(path + ".gltf"))
+            {
+                throw new InvalidDataException("Both .glb and .gltf exist; specify the extension explicitly.");
+            }
+
+            path += File.Exists(path + ".gltf") ? ".gltf" : ".glb";
+        }
+        else if (!extension.Equals(".glb", StringComparison.OrdinalIgnoreCase) &&
+                 !extension.Equals(".gltf", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException("Skeletal meshes must use .gltf or .glb.");
+        }
+
+        if (!reload && SkeletalMeshes.TryGetValue(path, out var cached))
+        {
+            return cached;
+        }
+
+        try
+        {
+            var asset = SkeletalMesh.Read(path);
+            SkeletalMeshes[path] = asset;
+
+            return asset;
+        }
+        catch (Exception error)
+        {
+            Log.PrintError($"LoadSkeletalMesh failed for '{name}'.", error);
             throw;
         }
     }
@@ -1082,6 +1137,7 @@ public static class Content
         
         var resources = Fonts.Values.Cast<IDisposable>()
             .Concat(AudioClips.Values).Concat(TextureAtlases.Values)
+            .Concat(SkeletalGpuMeshes.Values.SelectMany(meshes => meshes)).Concat(SkinningPrograms.Values)
             .Concat(UIAssetPrograms.Values).Concat(AssetPrograms.Values).Concat(Programs.Values).Concat(Shaders.Values).Concat(Textures.Values).Concat(Meshes.Values).ToList();
         
         Programs.Clear();
@@ -1108,6 +1164,9 @@ public static class Content
         Textures.Clear();
         NoDrawPreview.Reset();
         Meshes.Clear();
+        SkeletalMeshes.Clear();
+        SkeletalGpuMeshes.Clear();
+        SkinningPrograms.Clear();
         Geometries.Clear();
         Details.Clear();
         Particles.Clear();
@@ -1122,10 +1181,43 @@ public static class Content
         Cleanup.Run(resources.Distinct().Select<IDisposable, Action>(resource => resource.Dispose).ToArray());
     }
     
+    internal static Mesh[] GetSkeletalMeshes(SkeletalMesh asset)
+    {
+        if (!_isInitialized) throw new InvalidOperationException("Initialize Content before rendering skeletal meshes.");
+        if (SkeletalGpuMeshes.TryGetValue(asset, out var cached) && cached.All(m => !m.IsDisposed)) return cached;
+        var meshes = new List<Mesh>();
+        try
+        {
+            foreach (var primitive in asset.Primitives)
+            {
+                var vertices = new float[primitive.Vertices.Count * 8];
+                for (var i = 0; i < primitive.Vertices.Count; i++)
+                {
+                    var v = primitive.Vertices[i];
+                    vertices[i * 8] = v.Position.X; vertices[i * 8 + 1] = v.Position.Y; vertices[i * 8 + 2] = v.Position.Z;
+                    vertices[i * 8 + 3] = v.Normal.X; vertices[i * 8 + 4] = v.Normal.Y; vertices[i * 8 + 5] = v.Normal.Z;
+                    vertices[i * 8 + 6] = v.TexCoord.X; vertices[i * 8 + 7] = v.TexCoord.Y;
+                }
+                var mesh = new Mesh(_gl, vertices, primitive.Indices.ToArray());
+                meshes.Add(mesh);
+                mesh.SetSkinningData(primitive.Vertices);
+            }
+            return SkeletalGpuMeshes[asset] = meshes.ToArray();
+        }
+        catch { foreach (var mesh in meshes) mesh.Dispose(); throw; }
+    }
+
+    internal static ShaderProgram GetSkinningProgram(bool lit)
+    {
+        if (!_isInitialized) throw new InvalidOperationException("Initialize Content before rendering skeletal meshes.");
+        if (SkinningPrograms.TryGetValue(lit, out var cached) && cached.Handle != 0) return cached;
+        using var vertex = new Shader(_gl, ShaderType.VertexShader, SkinningShader.Vertex(lit));
+        var fragment = LoadShader(lit ? "Lit" : "Unlit", ShaderType.FragmentShader)
+            ?? throw new FileNotFoundException("The skeletal renderer requires the ordinary Lit/Unlit fragment shaders.");
+        return SkinningPrograms[lit] = new ShaderProgram(_gl, vertex, fragment);
+    }
     internal static Mesh CreateMesh(float[] vertices, uint[] indices)
     {
         return new Mesh(_gl, vertices, indices);
     }
 }
-
-
