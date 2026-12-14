@@ -62,15 +62,35 @@ public static class SceneObjects
         return (Brush)EditorObjectReference.Get(source).Current;
     }
 
-    public static Brush[] Slice(Brush brush, Vector3 localPoint, Vector3 localNormal)
+    public static Brush[] Slice(Brush brush, Vector3 localPoint, Vector3 localNormal,
+        BrushSliceMode mode = BrushSliceMode.Split, bool keepPositive = false)
     {
         ObjectManipulator.Commit();
         UndoRedo.CommitPending();
         if (!ProjectShockGL.Application.IsEditor || brush.IsDestroyed ||
             !ProjectShockGL.Core.Game.Instance.World.GetAllObjects(true).Contains(brush))
             throw new InvalidOperationException("Slice requires a live Brush in the editor world.");
-        var split=BrushSlice.Split(brush.CaptureData(),localPoint,localNormal);
-        var action=new BrushSliceAction(brush,split.Negative,split.Positive,GetUniqueName(brush.Name+"_Slice"));
+        if (!Enum.IsDefined(mode)) throw new ArgumentOutOfRangeException(nameof(mode));
+        var before = brush.CaptureData();
+        var split = BrushSlice.Split(before, localPoint, localNormal);
+        IUndoableAction action;
+        if (mode == BrushSliceMode.Split)
+            action = new BrushSliceAction(brush, split.Negative, split.Positive, GetUniqueName(brush.Name + "_Slice"));
+        else
+        {
+            var after = mode == BrushSliceMode.InsertVertices
+                ? BrushSlice.InsertVertices(before, split, brush.Transform.Scale)
+                : keepPositive ? split.Positive : split.Negative;
+            var reference = EditorObjectReference.Get(brush);
+            action = new PropertyChangeAction<BrushData>(data =>
+            {
+                if (reference.Current is not Brush { IsDestroyed: false } restored)
+                    throw new InvalidOperationException("Slice source no longer exists.");
+                restored.SetData(data);
+                Selection.Object = restored;
+                EditorLevelManager.RefreshDirty();
+            }, before, after);
+        }
         action.Redo();
         UndoRedo.Register(action);
         return Selection.Objects.Cast<Brush>().ToArray();

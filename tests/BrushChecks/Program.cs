@@ -350,7 +350,68 @@ Run("Slice produces closed convex halves, conserves volume and inherits face set
     var split=BrushSlice.Split(hull,Vector3.Zero,new Vector3(1,2,-1));
     split.Negative.Validate();split.Positive.Validate();
 });
-Console.WriteLine($"All {count} brush checks passed.");
+Run("Insert Vertices creates one closed surface with a cut loop, no internal caps and persistent control points", () =>
+{
+    foreach(var scale in new[]{.00001f,1f,10000f})
+    {
+        var box=BrushData.CreateBox(new Vector3(scale));
+        var before=Json(box);
+        var inserted=BrushSlice.InsertVertices(box,Vector3.Zero,Vector3.UnitX);
+        inserted.Validate();
+        Check(inserted.Vertices.Length==12 && inserted.Faces.Length==10 && Json(box)==before);
+        Check(inserted.Vertices.Count(v=>v.PreserveOnEdit)==4);
+        Check(inserted.Faces.All(f=>!f.VertexIds.All(id=>inserted.Vertices.Single(v=>v.Id==id).Position.X==0)));
+        Check(inserted.Vertices.Select(v=>v.Position).Aggregate(Vector3.Min)==new Vector3(-scale*.5f));
+        Check(inserted.Vertices.Select(v=>v.Position).Aggregate(Vector3.Max)==new Vector3(scale*.5f));
+        var restored=JsonConvert.DeserializeObject<BrushData>(Json(inserted),JsonHelper.GetSettings())!;
+        Check(Json(restored)==Json(inserted) && !Json(box).Contains("PreserveOnEdit"));
+        var corner=inserted.Vertices.Single(v=>v.Id==box.Vertices[6].Id);
+        var moved=inserted.Vertices.Select(v=>v.Id==corner.Id ? v with{Position=v.Position+Vector3.UnitX*scale*.3f}:v).ToArray();
+        var hull=BrushHull.Rebuild(inserted,moved);hull.Validate();
+        Check(inserted.Vertices.Where(v=>v.PreserveOnEdit).All(v=>hull.Vertices.Any(p=>p.Id==v.Id && p.PreserveOnEdit)));
+        Check(Json(BrushHull.Rebuild(inserted,moved))==Json(hull));
+    }
+});
+Run("Multiple inserted loops keep face-interior and collinear controls after hull editing and reject swallowed vertices", () =>
+{
+    var box=BrushData.CreateBox();
+    var inserted=BrushSlice.InsertVertices(box,Vector3.Zero,Vector3.UnitX);
+    inserted=BrushSlice.InsertVertices(inserted,Vector3.Zero,Vector3.UnitY);
+    inserted.Validate();
+    var original=Json(inserted);
+    var corner=box.Vertices[6].Id;
+    var hull=BrushHull.Rebuild(inserted,inserted.Vertices.Select(v=>v.Id==corner?v with{Position=v.Position+Vector3.UnitX*.3f}:v).ToArray());
+    hull.Validate();
+    Check(inserted.Vertices.Where(v=>v.PreserveOnEdit).All(v=>hull.Vertices.Any(p=>p.Id==v.Id)));
+    var protectedVertex=inserted.Vertices.First(v=>v.PreserveOnEdit && v.Position.X==0 && v.Position.Y!=0);
+    Throws<InvalidDataException>(()=>BrushHull.Rebuild(inserted,inserted.Vertices.Select(v=>v.Id==protectedVertex.Id ? v with{Position=v.Position*.5f}:v).ToArray()));
+    Check(Json(inserted)==original);
+    foreach(var part in new[]{BrushSlice.Clip(inserted,Vector3.Zero,Vector3.UnitZ),BrushSlice.Clip(inserted,Vector3.Zero,Vector3.UnitZ,true)})part.Validate();
+});
+Run("Insert Vertices retains face materials and aligned UVs with signed nonuniform scale", () =>
+{
+    var box=BrushData.CreateBox();
+    box=box with {Faces=box.Faces.Select((f,i)=>f with{Settings=new BrushFaceData{Texture="Face"+i,TextureScale=new Vector2(2,3),TextureOffset=new Vector2(.2f,.7f),NoDraw=i==1}}).ToArray()};
+    var scale=new Vector3(-2,3,.5f);
+    var inserted=BrushSlice.InsertVertices(box,Vector3.Zero,Vector3.UnitX,scale);
+    var oldMeshes=BrushMesh.Build(box,scale).ToDictionary(f=>f.FaceId);
+    var newMeshes=BrushMesh.Build(inserted,scale).ToDictionary(f=>f.FaceId);
+    foreach(var face in inserted.Faces)
+    {
+        var parent=box.Faces.Single(f=>f.Settings.Texture==face.Settings.Texture);
+        Check(face.Settings.TextureScale==parent.Settings.TextureScale && face.Settings.NoDraw==parent.Settings.NoDraw);
+        for(var i=0;i<face.VertexIds.Length;i++)
+        {
+            var old=Array.IndexOf(parent.VertexIds,face.VertexIds[i]);if(old<0)continue;
+            var a=oldMeshes[parent.Id].Vertices;var b=newMeshes[face.Id].Vertices;
+            Check(Math.Abs(a[old*8+6]-b[i*8+6])<.0001f && Math.Abs(a[old*8+7]-b[i*8+7])<.0001f);
+        }
+    }
+    var negative=BrushSlice.Clip(box,Vector3.Zero,Vector3.UnitX);
+    var positive=BrushSlice.Clip(box,Vector3.Zero,Vector3.UnitX,true);
+    Check(negative.Vertices.All(v=>v.Position.X<=0) && positive.Vertices.All(v=>v.Position.X>=0));
+    Throws<InvalidDataException>(()=>BrushSlice.InsertVertices(box,Vector3.UnitX,Vector3.UnitX));
+});Console.WriteLine($"All {count} brush checks passed.");
 
 void Run(string name, Action action) { action(); count++; Console.WriteLine($"PASS: {name}"); }
 static void Check(bool condition) { if (!condition) throw new Exception("Brush check failed."); }

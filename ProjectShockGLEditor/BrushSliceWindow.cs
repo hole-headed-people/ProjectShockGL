@@ -14,6 +14,9 @@ internal static class BrushSliceWindow
     
     private static BrushData? _negative;
     private static BrushData? _positive;
+    private static BrushData? _inserted;
+    internal static BrushSliceMode Mode { get; set; } = BrushSliceMode.Split;
+    internal static bool KeepPositive { get; set; }
     
     private static string? _error;
     
@@ -82,6 +85,7 @@ internal static class BrushSliceWindow
         _line = true;
         _lineDragging = false;
         _lineValid = false;
+
         _pickError = null;
     }
 
@@ -90,6 +94,8 @@ internal static class BrushSliceWindow
         _line = false;
         _lineDragging = false;
         _lineValid = false;
+
+        _inserted = null;
         _negative = null;
         _positive = null;
         _pickError = null;
@@ -175,13 +181,18 @@ internal static class BrushSliceWindow
                 ObjectManipulator.SnapEnabled || ObjectManipulator.TemporarySnap);
             var split = BrushSlice.Split(brush.CaptureData(), plane.Point, plane.Normal);
            
-            _linePoint = plane.Point; _lineNormal = plane.Normal;
-            _negative = split.Negative; _positive = split.Positive;
-            _lineValid = true; _pickError = null;
+            _linePoint = plane.Point;
+            _lineNormal = plane.Normal;
+
+            SetPreview(brush, split);
+
+            _lineValid = true;
+            _pickError = null;
         }
         catch (InvalidDataException error)
         {
             _lineValid = false;
+            _inserted = null;
             _negative = null; 
             _positive = null;
             _pickError = error.Message;
@@ -250,8 +261,7 @@ internal static class BrushSliceWindow
             
             _normal = normal;
             
-            _negative = result.Negative;
-            _positive = result.Positive;
+            SetPreview(brush, result);
             
             _error = null;
             
@@ -276,6 +286,8 @@ internal static class BrushSliceWindow
         
         Open = false;
         
+        _inserted = null;
+
         _negative = null;
         _positive = null;
         
@@ -367,10 +379,25 @@ internal static class BrushSliceWindow
 
         if (_negative != null && _positive != null)
         {
-            Edges(_negative, 0xFF66DD66);
-            Edges(_positive, 0xFF66AAFF);
+            if (Mode == BrushSliceMode.InsertVertices && _inserted != null)
+            {
+                Edges(_inserted, 0xFF55DDFF);
+                var original = brush.CaptureData().Vertices.Select(v => v.Id).ToHashSet();
+                foreach (var vertex in _inserted.Vertices.Where(v => !original.Contains(v.Id)))
+                    if (GizmoMath.Project(brush.Transform.TransformPoint(vertex.Position), vp, screen, out var p))
+                        draw.AddCircleFilled(p, 4, 0xFF55FFFF);
+            }
+            else if (Mode == BrushSliceMode.Clip)
+            {
+                Edges(_negative, KeepPositive ? 0xFF5555FFu : 0xFF66DD66u);
+                Edges(_positive, KeepPositive ? 0xFF66DD66u : 0xFF5555FFu);
+            }
+            else
+            {
+                Edges(_negative, 0xFF66DD66);
+                Edges(_positive, 0xFFFFAA66);
+            }
         }
-
         if (_lineDragging)
         {
             draw.AddLine(_lineStart, _lineEnd, _lineValid ? 0xFF55FFFFu : 0xFF5555FFu, 2);
@@ -409,6 +436,27 @@ internal static class BrushSliceWindow
         }
     }
 
+    private static void SetPreview(Brush brush, (BrushData Negative, BrushData Positive) split)
+    {
+        _negative = split.Negative;
+        _positive = split.Positive;
+        _inserted = Mode == BrushSliceMode.InsertVertices
+            ? BrushSlice.InsertVertices(brush.CaptureData(), split, brush.Transform.Scale) : null;
+    }
+
+    internal static Brush[] Apply()
+    {
+        if (!Open || _target?.Current is not Brush { IsDestroyed: false } brush || _pick || _line || _lineDragging)
+        {
+            throw new InvalidOperationException("Finish defining the slice plane before applying it.");
+        }
+
+        var result = SceneObjects.Slice(brush, _point, _normal, Mode, KeepPositive);
+
+        Cancel();
+
+        return result;
+    }
     internal static void Draw()
     {
         if (!Open || _target?.Current is not Brush { IsDestroyed: false } brush)
@@ -420,7 +468,7 @@ internal static class BrushSliceWindow
 
         var open = Open;
         
-        ImGui.SetNextWindowSize(new Vector2(410, 290), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowSize(new Vector2(430, 350), ImGuiCond.FirstUseEver);
         
         var visible = ImGui.Begin("Slice Brush", ref open);
 
@@ -433,6 +481,18 @@ internal static class BrushSliceWindow
         {
             ImGui.TextUnformatted(brush.Name);
             
+            var mode = (int)Mode;
+            if (ImGui.Combo("Mode", ref mode, "Split\0Insert Vertices\0Clip\0")) Mode = (BrushSliceMode)mode;
+            if (Mode == BrushSliceMode.Clip)
+            {
+                var keep = KeepPositive ? 1 : 0;
+                if (ImGui.Combo("Keep side", ref keep, "Negative\0Positive\0")) KeepPositive = keep == 1;
+                ImGui.SameLine();
+                if (ImGui.Button("Swap Side")) KeepPositive = !KeepPositive;
+                ImGui.TextColored(new Vector4(.4f,.9f,.4f,1), "Green: keep");
+                ImGui.SameLine(); ImGui.TextColored(new Vector4(1,.35f,.35f,1), "Red: remove");
+            }
+            else ImGui.TextDisabled(Mode == BrushSliceMode.Split ? "Green / Blue: two separate brushes" : "Yellow: new surface edges and vertices; one brush");
             ImGui.TextDisabled("Plane in Brush local coordinates");
             
             ImGui.BeginDisabled(_pick || _line);
@@ -528,13 +588,13 @@ internal static class BrushSliceWindow
                 {
                     var result = BrushSlice.Split(brush.CaptureData(), _point, _normal);
                     
-                    _negative = result.Negative;
-                    _positive = result.Positive;
+                    SetPreview(brush, result);
                     
                     _error = null;
                 }
                 catch (InvalidDataException error)
                 {
+                    _inserted = null;
                     _negative = null;
                     _positive = null;
                     
@@ -554,12 +614,7 @@ internal static class BrushSliceWindow
             
             if (ImGui.Button("Apply"))
             {
-                Editor.Execute(() => SceneObjects.Slice(brush, _point, _normal));
-
-                if (Selection.Targets.Length == 2)
-                {
-                    Cancel();
-                }
+                Editor.Execute(() => Apply());
             }
 
             ImGui.EndDisabled();

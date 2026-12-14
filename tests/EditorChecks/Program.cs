@@ -1,3 +1,4 @@
+using Camera = ProjectShockGL.Rendering.Camera;
 using System.Numerics;
 using CameraEntity = ProjectShockGL.Placeables.CameraEntity;
 using CameraCaptureEntity = ProjectShockGL.Placeables.CameraCaptureEntity;
@@ -6146,6 +6147,61 @@ RunScene("Brush Slice is one reversible action retaining identity, folders, coll
     var level=EditorLevelManager.CaptureCurrentLevel();level.Validate();
     Check(level.Placeables.Length==2 && level.Folders.Single().ObjectIds.Length==2);
 });
+RunScene("Slice Clip keeps the chosen half on the original Brush and preserves identity, physics, folders and Undo", () =>
+{
+    foreach(var keepPositive in new[]{false,true})
+    {
+        var brush=(Brush)SceneObjects.Create(PlaceableType.Brush);
+        brush.Name="Clipped"+keepPositive;brush.Movable=true;brush.SimulatePhysics=true;
+        brush.GetComponent<Rigidbody>()!.Mass=2.5f;
+        brush.Transform.Position=new(2,1,-1);brush.Transform.Scale=new(-2,3,.5f);
+        var folder=SceneFolders.Create("Clip folder");SceneFolders.MoveSelected(folder);
+        var id=brush.Guid;
+        var before=InspectorState.Capture(brush);UndoRedo.Clear();
+        var reference=EditorObjectReference.Get(brush);
+        var result=SceneObjects.Slice(brush,Vector3.Zero,Vector3.UnitX,BrushSliceMode.Clip,keepPositive);
+        Check(result.Length==1 && result[0]==brush && brush.Guid==id && brush.Name=="Clipped"+keepPositive);
+        Check(brush.Movable && brush.SimulatePhysics && brush.GetComponent<Rigidbody>()!.Mass==2.5f);
+        Check(brush.CaptureData().Vertices.All(v=>keepPositive?v.Position.X>=0:v.Position.X<=0));
+        Check(SceneFolders.Capture().Single(f=>f.Id==folder).ObjectIds.Contains(brush.Guid));
+        var after=InspectorState.Capture(brush);
+        UndoRedo.Undo();Check(InspectorState.Capture(brush)==before);
+        UndoRedo.Redo();Check(InspectorState.Capture(brush)==after);
+        SceneObjects.Delete(brush);UndoRedo.Undo();UndoRedo.Undo();
+        Check(reference.Current is Brush && InspectorState.Capture(reference.Current)==before);
+        UndoRedo.Redo();Check(InspectorState.Capture(reference.Current)==after);
+    }
+});
+RunScene("Slice Insert Vertices persists through map and prefab data, shape editing, cancellation and Undo", () =>
+{
+    var brush=(Brush)SceneObjects.Create(PlaceableType.Brush);
+    var original=brush.CaptureData();var before=InspectorState.Capture(brush);var id=brush.Guid;
+    UndoRedo.Clear();
+    var result=SceneObjects.Slice(brush,Vector3.Zero,Vector3.UnitX,BrushSliceMode.InsertVertices);
+    var inserted=brush.CaptureData();var after=InspectorState.Capture(brush);
+    Check(result.Length==1 && result[0]==brush && brush.Guid==id && inserted.Vertices.Length==12);
+    Check(Game.Instance.World.GetAllObjects(true).Length==1);
+    UndoRedo.Undo();Check(InspectorState.Capture(brush)==before);
+    UndoRedo.Redo();Check(InspectorState.Capture(brush)==after);
+    var screen=new Vector2(1280,768);var eye=new Vector3(5,4,6);var forward=Vector3.Normalize(-eye);
+    var vp=Matrix4x4.CreateLookAt(eye,Vector3.Zero,Vector3.UnitY)*Matrix4x4.CreatePerspectiveFieldOfView(1.1f,screen.X/screen.Y,.1f,100);
+    BrushShapeEditor.SetMode(BrushShapeMode.Vertices);
+    var corner=original.Vertices[6];BrushShapeEditor.Select(brush,corner.Id);
+    GizmoMath.Project(corner.Position,vp,screen,out var mouse);
+    Check(BrushShapeEditor.BeginDrag(brush,Vector3.UnitX,mouse,forward,vp,screen));
+    Check(BrushShapeEditor.ApplyDelta(Vector3.UnitX*.3f));
+    Check(inserted.Vertices.Where(v=>v.PreserveOnEdit).All(v=>brush.CaptureData().Vertices.Any(p=>p.Id==v.Id)));
+    BrushShapeEditor.Cancel();Check(InspectorState.Capture(brush)==after);
+    Check(BrushShapeEditor.BeginDrag(brush,Vector3.UnitX,mouse,forward,vp,screen));
+    Check(BrushShapeEditor.ApplyDelta(Vector3.UnitX*.3f));BrushShapeEditor.Commit();
+    var edited=InspectorState.Capture(brush);
+    UndoRedo.Undo();Check(InspectorState.Capture(brush)==after);UndoRedo.Redo();Check(InspectorState.Capture(brush)==edited);
+    BrushShapeEditor.SetMode(BrushShapeMode.Object);
+    var level=JsonConvert.DeserializeObject<Level>(JsonConvert.SerializeObject(EditorLevelManager.CaptureLevel([brush]),JsonHelper.GetSettings()),JsonHelper.GetSettings())!;
+    level.Validate();
+    var copy=(Brush)Prefab.InstantiateAll(new PrefabData{Placeables=level.Placeables},Game.Instance.World).Single();
+    Check(JsonConvert.SerializeObject(copy.CaptureData())==JsonConvert.SerializeObject(brush.CaptureData()));
+});
 RunScene("Orthographic Slice line defines a plane along Top Front and Side depth with signed scale", () =>
 {
     var brush=(Brush)SceneObjects.Create(PlaceableType.Brush);
@@ -7987,6 +8043,52 @@ if (args.Contains("--imgui"))
                 BrushSliceWindow.Cancel();
                 Frame(()=>{});Frame(()=>{});
             }
+        });        RunScene("All Slice modes preview colors without mutation and Escape cancels before Apply", () =>
+        {
+            var brush=(Brush)SceneObjects.Create(PlaceableType.Brush);
+            var before=InspectorState.Capture(brush);UndoRedo.Clear();
+            var oldOrtho=Camera.Active.Orthographic;Camera.Active.Orthographic=false;
+            var oldPosition=Camera.Active.Transform.Position;var oldRotation=Camera.Active.Transform.Rotation;
+            Camera.Active.Transform.Position=new(0,0,5);Camera.Active.Transform.Rotation=Quaternion.Identity;
+            try
+            {
+                foreach(var mode in Enum.GetValues<BrushSliceMode>())
+                {
+                    BrushSliceWindow.Mode=mode;BrushSliceWindow.KeepPositive=false;BrushSliceWindow.Show();
+                    var colors=new HashSet<uint>();var greenX=0f;var greenCount=0;
+                    void DrawSlice()
+                    {
+                        BrushSliceWindow.Draw();BrushSliceWindow.DrawScene(io.DisplaySize,Vector2.Zero,io.DisplaySize,false);
+                        colors.Clear();greenX=0;greenCount=0;
+                        var vertices=ImGuiNET.ImGui.GetBackgroundDrawList().VtxBuffer;
+                        for(var i=0;i<vertices.Size;i++)
+                        {
+                            var vertex=vertices[i];colors.Add(vertex.col);
+                            if(vertex.col==0xFF66DD66){greenX+=vertex.pos.X;greenCount++;}
+                        }
+                    }
+                    Frame(DrawSlice);Frame(DrawSlice);
+                    Check(InspectorState.Capture(brush)==before && !UndoRedo.CanUndo);
+                    if(mode==BrushSliceMode.InsertVertices)Check(colors.Contains(0xFF55DDFF));
+                    else Check(colors.Contains(0xFF66DD66) && colors.Contains(mode==BrushSliceMode.Clip?0xFF5555FFu:0xFFFFAA66u));
+                    if(mode==BrushSliceMode.Clip)Check(greenCount>0 && greenX/greenCount<io.DisplaySize.X*.5f);
+                    if(mode==BrushSliceMode.Clip)
+                    {
+                        BrushSliceWindow.KeepPositive=true;Frame(DrawSlice);
+                        Check(greenCount>0 && greenX/greenCount>io.DisplaySize.X*.5f);
+                        Check(InspectorState.Capture(brush)==before && !UndoRedo.CanUndo);
+
+                    }
+                    io.AddKeyEvent(ImGuiNET.ImGuiKey.Escape,true);Frame(DrawSlice);
+                    io.AddKeyEvent(ImGuiNET.ImGuiKey.Escape,false);Frame(DrawSlice);
+                    Check(!BrushSliceWindow.Open && InspectorState.Capture(brush)==before && !UndoRedo.CanUndo);
+                    BrushSliceWindow.Show();Frame(DrawSlice);
+                    var applied=BrushSliceWindow.Apply();
+                    Check(!BrushSliceWindow.Open && applied.Length==(mode==BrushSliceMode.Split?2:1));
+                    UndoRedo.Undo();Check(InspectorState.Capture(brush)==before);UndoRedo.Clear();Selection.Object=brush;
+                }
+            }
+            finally {BrushSliceWindow.Cancel();BrushSliceWindow.Mode=BrushSliceMode.Split;BrushSliceWindow.KeepPositive=false;Camera.Active.Orthographic=oldOrtho;Camera.Active.Transform.Position=oldPosition;Camera.Active.Transform.Rotation=oldRotation;}
         });        RunScene("Slice preview cancels with Escape without modifying geometry or history", () =>
         {
             var brush=(Brush)SceneObjects.Create(PlaceableType.Brush);

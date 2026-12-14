@@ -4,6 +4,8 @@ using System.Text;
 
 namespace ProjectShockGL.Core;
 
+public enum BrushSliceMode { Split, InsertVertices, Clip }
+
 /// <summary>Clips a convex brush by a plane in its local coordinates.</summary>
 public static class BrushSlice
 {
@@ -141,7 +143,7 @@ public static class BrushSlice
                 FormattableString.Invariant(
                     $"edge:{key.Item1:N}:{key.Item2:N}:{position.X:R}:{position.Y:R}:{position.Z:R}"));
             
-            vertices.Add(id, new BrushVertexData { Id = id, Position = position });
+            vertices.Add(id, new BrushVertexData { Id = id, Position = position, PreserveOnEdit = true });
             distances.Add(id, 0);
             intersections.Add(key, id);
             
@@ -155,6 +157,66 @@ public static class BrushSlice
         }
     }
 
+    /// <summary>Adds the cut loop to the surface of ONE closed brush, without internal cap faces.</summary>
+    public static BrushData InsertVertices(BrushData source, Vector3 point, Vector3 normal, Vector3? meshScale = null)
+    {
+        return InsertVertices(source, Split(source, point, normal), meshScale ?? Vector3.One);
+    }
+
+    internal static BrushData InsertVertices(BrushData source, (BrushData Negative, BrushData Positive) split, Vector3 meshScale)
+    {
+        var sourceIds = source.Faces.Select(f => f.Id).ToHashSet();
+        var faces = new List<BrushPolygonData>();
+        var identities = new HashSet<Guid>();
+        var inherited = new Dictionary<Guid, Guid>();
+
+        foreach (var face in split.Negative.Faces.Concat(split.Positive.Faces).Where(f => sourceIds.Contains(f.Id)))
+        {
+            var id = identities.Add(face.Id) ? face.Id
+                : Id("insert:" + face.Id.ToString("N") + ":" + string.Join(":", face.VertexIds.Order()));
+
+            inherited[id] = face.Id;
+            faces.Add(face with { Id = id, VertexIds = face.VertexIds.ToArray(), Settings = face.Settings with { } });
+        }
+
+        var vertices = split.Negative.Vertices.Concat(split.Positive.Vertices).DistinctBy(v => v.Id)
+            .Select(v => v with { }).ToArray();
+
+        var result = source with
+        {
+            Vertices = vertices,
+            Faces = faces.ToArray()
+        };
+
+        result.Validate();
+
+        // Subdivision must not restart the texture at the bounds of each new coplanar face.
+        var originalMeshes = ProjectShockGL.Rendering.BrushMesh.Build(source, meshScale).ToDictionary(f => f.FaceId);
+        var splitMeshes = ProjectShockGL.Rendering.BrushMesh.Build(result, meshScale).ToDictionary(f => f.FaceId);
+        var originalFaces = source.Faces.ToDictionary(f => f.Id);
+
+        result = result with { Faces = result.Faces.Select(face =>
+        {
+            var parent = originalFaces[inherited[face.Id]];
+            var vertex = face.VertexIds.First(parent.VertexIds.Contains);
+            var originalAt = Array.IndexOf(parent.VertexIds, vertex) * 8 + 6;
+            var splitAt = Array.IndexOf(face.VertexIds, vertex) * 8 + 6;
+            var a = originalMeshes[parent.Id].Vertices;
+            var b = splitMeshes[face.Id].Vertices;
+            var delta = new Vector2(a[originalAt] - b[splitAt], a[originalAt + 1] - b[splitAt + 1]);
+            return face with { Settings = face.Settings with { TextureOffset = face.Settings.TextureOffset + delta } };
+        }).ToArray() };
+
+        result.Validate();
+
+        return result;
+    }
+
+    public static BrushData Clip(BrushData source, Vector3 point, Vector3 normal, bool keepPositive = false)
+    {
+        var split = Split(source, point, normal);
+        return keepPositive ? split.Positive : split.Negative;
+    }
     private static bool Finite(Vector3 v)
     {
         return float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);

@@ -11,6 +11,7 @@ public static class BrushHull
 
     private readonly record struct Point(double X, double Y, double Z)
     {
+        public static Point operator +(Point a, Point b) => new(a.X + b.X, a.Y + b.Y, a.Z + b.Z);
         public static Point operator -(Point a, Point b)
         {
             return new Point(a.X - b.X, a.Y - b.Y, a.Z - b.Z);
@@ -147,6 +148,8 @@ public static class BrushHull
             throw new InvalidDataException("Brush points do not define a closed volume.");
         }
         
+        polygons = PreserveSurfacePoints(polygons, points, vertices);
+
         var oldPoints =
             source.Vertices.ToDictionary(v => v.Id, v => new Point(v.Position.X, v.Position.Y, v.Position.Z));
         
@@ -160,7 +163,9 @@ public static class BrushHull
             var ranked = source.Faces.Select((face, index) =>
                 {
                     var a = oldPoints[face.VertexIds[0]];
-                    var normal = Point.Cross(oldPoints[face.VertexIds[1]] - a, oldPoints[face.VertexIds[2]] - a);
+                    var normal = new Point();
+                    for (var n = 1; n < face.VertexIds.Length - 1; n++)
+                        normal += Point.Cross(oldPoints[face.VertexIds[n]] - a, oldPoints[face.VertexIds[n + 1]] - a);
                     var alignment = normal.Length > 0 ? Point.Dot(normal / normal.Length, polygon.Normal) : -1;
                     
                     return (Face: face, Shared: face.VertexIds.Count(set.Contains), Alignment: alignment, Index: index);
@@ -181,6 +186,8 @@ public static class BrushHull
         }).ToArray();
         
         var used = faces.SelectMany(face => face.VertexIds).ToHashSet();
+        if (edited.Vertices.Any(v => v.PreserveOnEdit && !used.Contains(v.Id)))
+            throw new InvalidDataException("This edit would move a preserved slice vertex inside the convex brush. Keep slice vertices on the surface.");
         var result = edited with
         {
             Vertices = edited.Vertices.Where(v => used.Contains(v.Id)).ToArray(), Faces = faces
@@ -191,9 +198,91 @@ public static class BrushHull
         return result;
     }
 
+    private static List<(int[] Loop, Point Normal)> PreserveSurfacePoints(
+        List<(int[] Loop, Point Normal)> polygons, Point[] points, IReadOnlyList<BrushVertexData> vertices)
+    {
+        var result = new List<(int[] Loop, Point Normal)>();
+
+        foreach (var polygon in polygons)
+        {
+            var origin = points[polygon.Loop[0]];
+            var extra = Enumerable.Range(0, points.Length).Where(i => vertices[i].PreserveOnEdit
+                && !polygon.Loop.Contains(i) && Math.Abs(Point.Dot(polygon.Normal, points[i] - origin)) <= Epsilon)
+                .OrderBy(i => vertices[i].Id).ToArray();
+
+            if (extra.Length == 0)
+            {
+                result.Add(polygon);
+                continue;
+            }
+
+            var triangles = new List<int[]>();
+
+            for (var i = 1; i < polygon.Loop.Length - 1; i++)
+            {
+                triangles.Add([polygon.Loop[0], polygon.Loop[i], polygon.Loop[i + 1]]);
+            }
+
+            foreach (var index in extra)
+            {
+                var next = new List<int[]>();
+                var inserted = false;
+
+                foreach (var triangle in triangles)
+                {
+                    var edge = -1;
+
+                    for (var e = 0; e < 3; e++)
+                    {
+                        var a = points[triangle[e]];
+                        var direction = points[triangle[(e + 1) % 3]] - a;
+                        var offset = points[index] - a;
+                        var t = Point.Dot(offset, direction) / Point.Dot(direction, direction);
+
+                        if (t > 0 && t < 1 && Point.Cross(direction, offset).Length <= Epsilon * direction.Length)
+                        {
+                            edge = e;
+
+                            break;
+                        }
+                    }
+
+                    if (edge >= 0)
+                    {
+                        var a = triangle[edge]; var b = triangle[(edge + 1) % 3]; var c = triangle[(edge + 2) % 3];
+
+                        next.Add([a, index, c]); next.Add([index, b, c]); inserted = true;
+                    }
+                    else if (Enumerable.Range(0, 3).All(e =>
+                                 Point.Dot(Point.Cross(points[triangle[(e + 1) % 3]] - points[triangle[e]], points[index] - points[triangle[e]]), polygon.Normal) >= 0))
+                    {
+                        next.Add([triangle[0], triangle[1], index]); next.Add([triangle[1], triangle[2], index]);
+                        next.Add([triangle[2], triangle[0], index]); inserted = true;
+                    }
+                    else
+                    {
+                        next.Add(triangle);
+                    }
+                }
+
+                if (!inserted)
+                {
+                    throw new InvalidDataException("Could not retain a slice vertex on the convex surface.");
+                }
+
+                triangles = next;
+            }
+
+            result.AddRange(triangles.Select(t => (t, polygon.Normal)));
+        }
+
+        return result;
+    }
+
     private static Guid StableId(Guid parent, Guid[] vertices)
     {
         var key = parent.ToString("N") + ":" + string.Join(":", vertices.Order().Select(id => id.ToString("N")));
+
         return new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(key)).AsSpan(0, 16));
     }
 
